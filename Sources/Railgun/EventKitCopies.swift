@@ -1,6 +1,6 @@
 import EventKit
 
-// 削除した予定を作り直すための複製。
+// 削除した予定やリマインダーを作り直すための複製。
 
 extension EKAlarm {
     func duplicated() -> EKAlarm {

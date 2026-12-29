@@ -31,6 +31,10 @@ struct LauncherView: View {
                 FormHeader(title: draft.original == nil ? "予定を作成" : "予定を編集", back: model.pop)
                 Divider()
                 EventFormView(model: model, draft: draft)
+            case .reminderForm(let draft):
+                FormHeader(title: draft.original == nil ? "リマインダーを作成" : "リマインダーを編集", back: model.pop)
+                Divider()
+                ReminderFormView(model: model, draft: draft)
             default:
                 SearchField(model: model)
                 Divider()
@@ -75,6 +79,7 @@ private struct SearchField: View {
         case .clipboard: "クリップボードの履歴を検索…"
         case .snippets: "スニペットを検索…"
         case .calendar: "予定を検索…"
+        case .reminders: "リマインダーを検索…"
         case .scriptFolders: "フォルダーを検索…"
         case .confirmation: "確認"
         default: "アプリやコマンドを検索、または計算式を入力…"
@@ -171,7 +176,7 @@ private struct ItemListView: View {
 
     private var showsDetail: Bool {
         switch model.screen {
-        case .clipboard, .snippets, .calendar: model.selectedItem?.detail != nil
+        case .clipboard, .snippets, .calendar, .reminders: model.selectedItem?.detail != nil
         default: false
         }
     }

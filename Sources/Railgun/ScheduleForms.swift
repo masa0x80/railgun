@@ -116,3 +116,60 @@ struct EventFormView: View {
         .onAppear { isTitleFocused = true }
     }
 }
+
+struct ReminderFormView: View {
+    let model: LauncherModel
+    @State var draft: ReminderDraft
+    @FocusState private var isTitleFocused: Bool
+
+    /// 優先順位は 1〜9 で保存されるので、高・中・低にまとめる。選び直さなければ元の値を保つ。
+    private var priority: Binding<Int> {
+        Binding(
+            get: {
+                switch draft.priority {
+                case 1...4: 1
+                case 5: 5
+                case 6...9: 9
+                default: 0
+                }
+            },
+            set: { draft.priority = $0 })
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 14, verticalSpacing: 12) {
+                FormRow(label: "タイトル") {
+                    TextField("タイトル", text: $draft.title)
+                        .focused($isTitleFocused)
+                        .onSubmit { if draft.original == nil { draft = LauncherModel.readingDate(draft) } }
+                }
+                FormRow(label: "期限") {
+                    Toggle("日付", isOn: $draft.hasDue)
+                    Toggle("時刻", isOn: $draft.hasTime).disabled(!draft.hasDue)
+                    if draft.hasDue { DateField(label: "期限", date: $draft.due, hasTime: draft.hasTime) }
+                }
+                FormRow(label: "リスト") {
+                    ChoicePicker(label: "リスト", choices: model.reminderLists(), selection: $draft.listID)
+                }
+                FormRow(label: "優先順位") {
+                    Picker("優先順位", selection: priority) {
+                        Text("なし").tag(0)
+                        Text("低").tag(9)
+                        Text("中").tag(5)
+                        Text("高").tag(1)
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .fixedSize()
+                }
+                FormRow(label: "メモ") { NotesEditor(text: $draft.notes) }
+            }
+            .textFieldStyle(.roundedBorder)
+            .controlSize(.large)
+            .padding(18)
+            FormFooter(hint: draft.original == nil ? dateHint : "") { model.submitReminder(draft) }
+        }
+        .onAppear { isTitleFocused = true }
+    }
+}

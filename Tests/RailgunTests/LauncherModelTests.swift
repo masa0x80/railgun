@@ -436,6 +436,117 @@ import Testing
         #expect(!model.openNextScreen())
     }
 
+    private func sampleReminders() -> [Reminder] {
+        let now = Date(), today = Calendar.current.startOfDay(for: now)
+        return [
+            Reminder(id: "none", title: "本を読む", listName: "個人"),
+            Reminder(id: "done", title: "ゴミ出し", due: today, isCompleted: true, listName: "個人"),
+            Reminder(id: "today", title: "請求書を送る", due: today, listName: "仕事", priority: 1, notes: "PDF にして添付"),
+            Reminder(id: "late", title: "経費の申請", due: now.addingTimeInterval(-3 * 86400), hasTime: true, listName: "仕事",
+                     url: URL(string: "https://example.com")),
+            Reminder(id: "later", title: "歯医者の予約", due: today.addingTimeInterval(3 * 86400 + 36000), hasTime: true, listName: "個人"),
+        ]
+    }
+
+    @Test func listsReminders() {
+        var completed: [(String, Bool)] = []
+        model.reminders = sampleReminders
+        model.setReminderCompleted = { completed.append(($0, $1)) }
+        model.reminderAccess = { .notDetermined }
+        model.present(.reminders)
+        #expect(model.items.map(\.id) == ["reminder-permission"])
+
+        model.reminderAccess = { .granted }
+        model.refresh()
+        #expect(model.items.map(\.title) == ["経費の申請", "請求書を送る", "歯医者の予約", "本を読む", "ゴミ出し", "リマインダーを作成"])
+        // 日付だけの期限は、当日のうちは期限切れにしない
+        #expect(model.items[0].section == "期限切れ" && model.items[1].section.hasPrefix("今日"))
+        #expect(model.items[3].section == "期限なし" && model.items[4].section == "今日完了")
+        #expect(model.items.map(\.isDimmed) == [false, false, false, false, true, false])
+
+        model.submit()
+        model.selection = 4
+        model.submit()
+        #expect(completed.map(\.0) == ["late", "done"] && completed.map(\.1) == [true, false])
+        model.query = "添付"
+        #expect(model.items.map(\.title) == ["請求書を送る", "「添付」を登録"])
+    }
+
+    @Test func undoesReminderCompletion() {
+        struct Failure: Error {}
+        var list = [Reminder(id: "a", title: "一つ目"), Reminder(id: "b", title: "二つ目")]
+        model.reminderAccess = { .granted }
+        model.reminders = { list }
+        model.setReminderCompleted = { id, isCompleted in
+            list[list.firstIndex { $0.id == id }!].isCompleted = isCompleted
+        }
+        func complete(_ id: String) {
+            model.refresh()
+            model.selection = model.items.firstIndex { $0.id == "reminder:" + id }!
+            model.submit()
+        }
+        model.present(.reminders)
+        #expect(!model.undoChange())
+
+        // 新しいものから順に戻す
+        complete("a")
+        complete("b")
+        #expect(list.map(\.isCompleted) == [true, true])
+        #expect(model.undoChange() && list.map(\.isCompleted) == [true, false])
+        #expect(model.undoChange() && list.map(\.isCompleted) == [false, false])
+        #expect(!model.undoChange())
+
+        // 自分で未完了に戻したものは対象にせず、他の画面では働かない
+        complete("a")
+        complete("a")
+        #expect(!list[0].isCompleted && !model.undoChange())
+        complete("a")
+        model.present(.root)
+        #expect(!model.undoChange() && list[0].isCompleted)
+
+        model.present(.reminders)
+        model.setReminderCompleted = { _, _ in throw Failure() }
+        #expect(model.undoChange() && messages.last?.isError == true)
+    }
+
+    @Test func createsAndEditsReminders() {
+        var saved: [ReminderDraft] = []
+        model.reminderAccess = { .granted }
+        model.reminderLists = { [.init(id: "a", title: "仕事"), .init(id: "b", title: "個人", isDefault: true)] }
+        model.reminders = { [Reminder(id: "x", title: "元", listID: "a", isEditable: true), Reminder(id: "y", title: "共有")] }
+        model.saveReminder = { saved.append($0) }
+
+        // 検索欄に書いた文章から作る
+        model.present(.reminders)
+        model.query = "明日10時に歯医者"
+        #expect(model.openNextScreen())
+        guard case .reminderForm(var draft) = model.screen else { Issue.record("フォームが開かない"); return }
+        #expect(draft.title == "歯医者" && draft.hasDue && draft.hasTime && draft.listID == "b")
+        #expect(Calendar.current.isDateInTomorrow(draft.due) && Calendar.current.component(.hour, from: draft.due) == 10)
+
+        // タイトルが空なら保存しない
+        draft.title = " "
+        model.submitReminder(draft)
+        #expect(saved.isEmpty && messages.last?.isError == true && !model.isList)
+        draft.title = "歯医者"
+        model.submitReminder(draft)
+        #expect(saved.count == 1 && model.isList)
+
+        // 編集。変更できないものには操作を出さない
+        #expect(model.performShortcut("e"))
+        guard case .reminderForm(let editing) = model.screen else { Issue.record("フォームが開かない"); return }
+        #expect(editing.original?.id == "x" && editing.title == "元" && !editing.hasDue && editing.listID == "a")
+        model.pop()
+        model.selection = 1
+        #expect(model.selectedItem?.title == "共有" && !model.performShortcut("e"))
+        #expect(model.performShortcut("n"))
+
+        // 許可がなければ、許可を求める画面を開く
+        model.reminderAccess = { .notDetermined }
+        model.createReminder()
+        #expect(model.items.map(\.id) == ["reminder-permission"])
+    }
+
     @Test func deletesEventsAfterConfirmation() throws {
         let now = Date()
         var events = [
@@ -465,6 +576,10 @@ import Testing
         #expect(model.performShortcut("d"))
         model.submit()
         #expect(deleted == ["a"] && model.items.first?.title == "毎週")
+        // リマインダーの画面では、予定の削除を戻さない
+        model.present(.reminders)
+        #expect(!model.undoChange())
+        model.present(.calendar)
         #expect(model.undoChange() && events.map(\.id) == ["a", "b", "c"] && model.items.first?.title == "単発")
         #expect(!model.undoChange())
         events.removeFirst()
@@ -481,6 +596,48 @@ import Testing
         // 変更できない予定には出さない
         model.selection = 0
         #expect(model.selectedItem?.title == "招待" && !model.performShortcut("d"))
+    }
+
+    @Test func deletesAndRestoresReminders() {
+        struct Failure: Error {}
+        let next = Date().addingTimeInterval(86400)
+        var log: [String] = []
+        var canRestore = false
+        model.reminderAccess = { .granted }
+        model.deleteReminder = { id in
+            log.append("delete " + id)
+            return { if canRestore { log.append("restore " + id) } else { throw Failure() } }
+        }
+        model.skipReminder = { id in log.append("skip " + id); return { log.append("back " + id) } }
+        func show(_ reminder: Reminder) {
+            model.reminders = { [reminder] }
+            model.present(.root)
+            model.present(.reminders)
+        }
+
+        show(Reminder(id: "x", title: "一度", isEditable: true))
+        #expect(model.performShortcut("d") && log.isEmpty)
+        model.submit()
+        #expect(log == ["delete x"])
+        // 戻せなかった削除は、もう一度試せる
+        #expect(model.undoChange() && messages.last?.isError == true)
+        canRestore = true
+        #expect(model.undoChange() && log.last == "restore x" && messages.last?.isError == false)
+        #expect(!model.undoChange())
+
+        // 繰り返しの ⌘D は、この回だけを消す
+        show(Reminder(id: "r", title: "毎日", isRecurring: true, nextDue: next, isEditable: true))
+        #expect(model.performShortcut("d") && model.items.first?.title == "この回だけを削除")
+        model.submit()
+        #expect(log.last == "skip r")
+        #expect(model.undoChange() && log.last == "back r")
+
+        // 次の回を求められないときや完了済みでも、⌘D で全体を消さない
+        show(Reminder(id: "c", title: "複雑", isRecurring: true, isEditable: true))
+        #expect(!model.performShortcut("d"))
+        #expect(model.selectedItem?.actions.contains { $0.title == "繰り返しをすべて削除" } == true)
+        show(Reminder(id: "d", title: "済み", isCompleted: true, isRecurring: true, nextDue: next, isEditable: true))
+        #expect(!model.performShortcut("d"))
     }
 
     @Test func copiesDeletedEvents() {
@@ -517,6 +674,33 @@ import Testing
         CalendarService.copier(of: allDay, includingFuture: false)(copy)
         #expect(copy.isAllDay && Calendar.current.isDate(copy.startDate, inSameDayAs: start)
             && Calendar.current.isDate(copy.endDate, inSameDayAs: start))
+    }
+
+    @Test func movesAndCopiesRecurringReminders() throws {
+        let store = EKEventStore()
+        let original = EKReminder(eventStore: store)
+        let date = Calendar.current.date(from: DateComponents(year: 2027, month: 1, day: 4, hour: 9))!
+        original.title = "ゴミ出し"
+        original.notes = "メモ"
+        original.priority = 1
+        original.dueDateComponents = Calendar.current.dateComponents([.calendar, .timeZone, .year, .month, .day, .hour, .minute], from: date)
+        original.addAlarm(EKAlarm(absoluteDate: date))
+        original.addRecurrenceRule(EKRecurrenceRule(
+            recurrenceWith: .weekly, interval: 1, daysOfTheWeek: [.init(.monday), .init(.thursday)], daysOfTheMonth: nil,
+            monthsOfTheYear: nil, weeksOfTheYear: nil, daysOfTheYear: nil, setPositions: nil, end: nil))
+
+        #expect(ReminderService.daysUntilNext(original) == 3)
+        let copy = EKReminder(eventStore: store)
+        ReminderService.copier(of: original)(copy)
+        #expect(copy.title == "ゴミ出し" && copy.notes == "メモ" && copy.priority == 1)
+        #expect(copy.alarms?.first?.absoluteDate == date && ReminderService.daysUntilNext(copy) == 3)
+
+        ReminderService.move(copy, byDays: 3)
+        #expect(copy.dueDateComponents?.day == 7 && copy.dueDateComponents?.hour == 9)
+        #expect(copy.alarms?.map(\.absoluteDate) == [Calendar.current.date(byAdding: .day, value: 3, to: date)])
+        ReminderService.move(copy, byDays: -3)
+        #expect(copy.dueDateComponents?.day == 4 && copy.alarms?.first?.absoluteDate == date)
+        #expect(original.dueDateComponents?.day == 4)
     }
 
     @Test func createsAndEditsEvents() {
@@ -618,6 +802,10 @@ import Testing
         model.present(.calendar)
         try await capture("calendar")
         model.calendars = { [.init(id: "c", title: "仕事", isDefault: true), .init(id: "d", title: "個人")] }
+        model.reminderLists = { [.init(id: "a", title: "仕事"), .init(id: "b", title: "個人", isDefault: true)] }
+        model.reminderAccess = { .granted }
+        model.createReminder(from: "明日10時に歯医者")
+        try await capture("reminder-form")
         model.present(.calendar)
         model.query = "明日 14:00-15:30 打ち合わせ"
         try await capture("calendar-query")
@@ -625,6 +813,11 @@ import Testing
         (event.isRecurring, event.calendarID) = (true, "c")
         model.push(.eventForm(EventDraft(original: event, title: event.title, start: event.start, end: event.end, calendarID: "c", location: "会議室A", notes: "進捗の共有")))
         try await capture("event-form")
+        model.reminderAccess = { .granted }
+        model.reminders = sampleReminders
+        model.present(.reminders)
+        model.moveSelection(1)
+        try await capture("reminders")
         model.present(.clipboard)
         model.moveSelection(1)
         try await capture("clipboard")

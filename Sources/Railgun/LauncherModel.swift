@@ -7,16 +7,19 @@ import SwiftUI
 @Observable
 final class LauncherModel {
     enum Screen {
-        case root, clipboard, snippets, calendar, scriptFolders
+        case root, clipboard, snippets, calendar, reminders, scriptFolders
         case scriptOutput(ScriptCommand)
         case snippetForm(SnippetDraft)
         case shortcutForm(ShortcutDraft)
         case eventForm(EventDraft)
+        case reminderForm(ReminderDraft)
         case confirmation(Confirmation)
     }
 
     /// ⌘Z で元に戻す操作
     struct ChangeUndo {
+        /// 完了にしたリマインダーの ID。削除なら nil
+        var completedID: String?
         var message: String
         var perform: () throws -> Void
     }
@@ -62,8 +65,8 @@ final class LauncherModel {
 
     var isList: Bool {
         switch screen {
-        case .root, .clipboard, .snippets, .calendar, .scriptFolders, .confirmation: true
-        case .scriptOutput, .snippetForm, .shortcutForm, .eventForm: false
+        case .root, .clipboard, .snippets, .calendar, .reminders, .scriptFolders, .confirmation: true
+        case .scriptOutput, .snippetForm, .shortcutForm, .eventForm, .reminderForm: false
         }
     }
 
@@ -86,12 +89,23 @@ final class LauncherModel {
     @ObservationIgnored var calendarEvents: () -> [CalendarEvent] = { [] }
     @ObservationIgnored var requestCalendarAccess: () async -> Bool = { false }
 
+    @ObservationIgnored var reminderAccess: () -> CalendarService.Access = { .denied }
+    @ObservationIgnored var reminders: () -> [Reminder] = { [] }
+    @ObservationIgnored var requestReminderAccess: () async -> Bool = { false }
+    /// リマインダーの完了と削除。⌘Z で新しいものから順に戻す
+    @ObservationIgnored var reminderUndos: [ChangeUndo] = []
+    /// 予定の削除
+    @ObservationIgnored var eventUndos: [ChangeUndo] = []
+    @ObservationIgnored var setReminderCompleted: (_ id: String, _ isCompleted: Bool) throws -> Void = { _, _ in }
     @ObservationIgnored var calendars: () -> [CalendarChoice] = { [] }
     @ObservationIgnored var saveEvent: (EventDraft) throws -> Void = { _ in }
-    /// 予定の削除。⌘Z で新しいものから順に戻す
-    @ObservationIgnored var eventUndos: [ChangeUndo] = []
     /// 削除して、元に戻す処理を返す
     @ObservationIgnored var deleteEvent: (_ event: CalendarEvent, _ includingFuture: Bool) throws -> () throws -> Void = { _, _ in {} }
+    @ObservationIgnored var reminderLists: () -> [CalendarChoice] = { [] }
+    @ObservationIgnored var saveReminder: (ReminderDraft) throws -> Void = { _ in }
+    /// 削除と、繰り返しのこの回だけの削除。どちらも元に戻す処理を返す
+    @ObservationIgnored var deleteReminder: (_ id: String) throws -> () throws -> Void = { _ in {} }
+    @ObservationIgnored var skipReminder: (_ id: String) throws -> () throws -> Void = { _ in {} }
 
     /// フォルダーの選択画面を出す。キャンセルなら空を返す
     @ObservationIgnored var chooseFolders: () async -> [URL] = { [] }
@@ -209,7 +223,7 @@ final class LauncherModel {
 
     func isShowing(_ screen: Screen) -> Bool {
         switch (screen, self.screen) {
-        case (.clipboard, .clipboard), (.snippets, .snippets), (.calendar, .calendar), (.scriptFolders, .scriptFolders): true
+        case (.clipboard, .clipboard), (.snippets, .snippets), (.calendar, .calendar), (.reminders, .reminders), (.scriptFolders, .scriptFolders): true
         default: false
         }
     }
@@ -295,9 +309,10 @@ final class LauncherModel {
         case .clipboard: clipboardItems()
         case .snippets: snippetItems()
         case .calendar: calendarItems()
+        case .reminders: reminderItems()
         case .scriptFolders: scriptFolderItems()
         case .confirmation(let confirmation): confirmationItems(confirmation)
-        case .scriptOutput, .snippetForm, .shortcutForm, .eventForm: []
+        case .scriptOutput, .snippetForm, .shortcutForm, .eventForm, .reminderForm: []
         }
         if case .calendar = screen {
             selection = items.firstIndex { $0.id == selectedID } ?? currentEventIndex()
@@ -313,6 +328,7 @@ final class LauncherModel {
         if !query.isEmpty { return "「\(query)」に一致するものはありません" }
         return switch screen {
         case .clipboard: config.clipboard.enabled ? "コピーした内容がここに並びます" : "履歴は config.toml で無効になっています"
+        case .reminders: "リマインダーはありません"
         case .calendar: "7 日以内の予定はありません"
         default: "項目がありません"
         }
@@ -478,6 +494,10 @@ final class LauncherModel {
                     keywords: "calendar schedule meeting カレンダー 会議", presentation: .screen(.calendar)) { [self] in push(.calendar) },
             command("new-event", "予定を作成", "calendar.badge.plus", .iconBlue,
                     keywords: "create new event calendar 登録 追加 カレンダー", presentation: .window) { [self] in createEvent() },
+            command("reminders", "リマインダーを表示", "checklist", .iconGreen,
+                    keywords: "reminders todo task タスク やること", presentation: .screen(.reminders)) { [self] in push(.reminders) },
+            command("new-reminder", "リマインダーを作成", "plus", .iconGreen,
+                    keywords: "create new reminder todo task 登録 追加 タスク", presentation: .window) { [self] in createReminder() },
             command("config", "設定ファイルを開く", "slider.horizontal.3", .iconGray,
                     keywords: "settings config preferences 環境設定") { [self] in open(paths.configFile) },
             command("scripts", "スクリプトのフォルダーを管理", "folder", .iconGreen,
@@ -538,16 +558,22 @@ final class LauncherModel {
 
     static let pasteUnavailable = "コピーしました（自動貼り付けにはアクセシビリティ権限が必要です）"
 
-    /// 直前の予定の削除を元に戻す。戻すものがなければ false。
+    /// 表示中の予定やリマインダーの画面で、直前の完了や削除を元に戻す。戻すものがなければ false。
     func undoChange() -> Bool {
-        guard case .calendar = screen, let undo = eventUndos.popLast() else { return false }
+        let undos: ReferenceWritableKeyPath<LauncherModel, [ChangeUndo]>
+        switch screen {
+        case .calendar: undos = \.eventUndos
+        case .reminders: undos = \.reminderUndos
+        default: return false
+        }
+        guard let undo = self[keyPath: undos].popLast() else { return false }
         do {
             try undo.perform()
             refresh()
             notify(undo.message, false)
         } catch {
-            // 控えが他にないので、もう一度試せるように残す
-            eventUndos.append(undo)
+            // 削除は控えが他にないので、もう一度試せるように残す
+            if undo.completedID == nil { self[keyPath: undos].append(undo) }
             notify("元に戻せません: \(error.localizedDescription)", true)
         }
         return true

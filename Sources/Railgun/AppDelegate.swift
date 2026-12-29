@@ -8,6 +8,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let paster = Paster()
     private let hotkeys = HotkeyCenter()
     private let calendar = CalendarService()
+    private let reminders = ReminderService()
     private let expander = SnippetExpander()
     private lazy var monitor = ClipboardMonitor(history: model.clipboard)
     private lazy var panel = LauncherPanel(model: model)
@@ -23,6 +24,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         connect()
         setUpStatusItem()
         calendar.reload()
+        reminders.reload()
         model.reloadFiles()
         Task { await model.rescan() }
 
@@ -69,9 +71,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return true
         }
         model.configDidChange = { [weak self] in self?.apply($0) }
+        model.reminderAccess = { [reminders] in reminders.access }
+        model.reminders = { [reminders] in reminders.reminders }
+        model.requestReminderAccess = { [reminders] in await reminders.requestAccess() }
+        model.setReminderCompleted = { [reminders] in try reminders.setCompleted($0, $1) }
         model.calendars = { [calendar] in calendar.calendars }
         model.saveEvent = { [calendar] in try calendar.save($0) }
         model.deleteEvent = { [calendar] in try calendar.delete($0, includingFuture: $1) }
+        model.reminderLists = { [reminders] in reminders.lists }
+        model.saveReminder = { [reminders] in try reminders.save($0) }
+        model.deleteReminder = { [reminders] in try reminders.delete($0) }
+        model.skipReminder = { [reminders] in try reminders.skip($0) }
+        reminders.onChange = { [weak self] in self?.model.refresh() }
         calendar.onChange = { [weak self] in self?.model.refresh() }
         monitor.onChange = { [weak self] in
             guard let self, self.panel.isVisible else { return }
@@ -140,6 +151,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func showPanel() {
         calendar.reload()
+        reminders.reload()
         model.refresh()
         panel.show()
         Task { await model.rescan() }

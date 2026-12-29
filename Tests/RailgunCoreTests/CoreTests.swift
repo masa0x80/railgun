@@ -415,6 +415,25 @@ private func temporaryDirectory() throws -> URL {
         #expect(usage.bonus("y") == 0)
     }
 
+    @Test func findsNextOccurrence() {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "Asia/Tokyo")!
+        func date(_ y: Int, _ m: Int, _ d: Int) -> Date { calendar.date(from: DateComponents(year: y, month: m, day: d, hour: 9))! }
+        func next(_ rule: Recurrence, _ from: Date) -> Date? {
+            rule.daysUntilNext(after: from, calendar: calendar).map { calendar.date(byAdding: .day, value: $0, to: from)! }
+        }
+        // 2027-01-04 は月曜日
+        #expect(next(.init(.daily, interval: 3), date(2027, 1, 30)) == date(2027, 2, 2))
+        #expect(next(.init(.weekly), date(2027, 1, 4)) == date(2027, 1, 11))
+        #expect(next(.init(.weekly, interval: 2, weekdays: [2, 5]), date(2027, 1, 4)) == date(2027, 1, 7))
+        #expect(next(.init(.weekly, interval: 2, weekdays: [2, 5]), date(2027, 1, 7)) == date(2027, 1, 18))
+        #expect(next(.init(.monthly), date(2027, 1, 31)) == date(2027, 3, 31))
+        #expect(next(.init(.monthly, monthDays: [1, 15]), date(2027, 1, 15)) == date(2027, 2, 1))
+        #expect(next(.init(.yearly), date(2028, 2, 29)) == date(2032, 2, 29))
+        #expect(next(.init(.daily, end: date(2027, 1, 5)), date(2027, 1, 4)) == date(2027, 1, 5))
+        #expect(next(.init(.daily, end: date(2027, 1, 5)), date(2027, 1, 5)) == nil)
+    }
+
     @Test func findsSettingsPanes() throws {
         let panes = SettingsPane.scan(languages: ["ja-JP"])
         #expect(Set(panes.map(\.id)).count == panes.count)

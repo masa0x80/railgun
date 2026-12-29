@@ -30,6 +30,8 @@
 	<true/>
 	<key>NSCalendarsFullAccessUsageDescription</key>
 	<string>予定の表示・登録・編集・削除と、会議への参加に使います。</string>
+	<key>NSRemindersFullAccessUsageDescription</key>
+	<string>リマインダーの表示・登録・編集・削除に使います。</string>
 	<key>NSAppleEventsUsageDescription</key>
 	<string>スクリプトコマンドが他のアプリを操作するために使います。</string>
 </dict>
