@@ -181,6 +181,69 @@ private func temporaryDirectory() throws -> URL {
 }
 
 @Suite struct StorageTests {
+    @Test func clipboardHistoryDeduplicatesPrunesAndPersists() throws {
+        let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let history = ClipboardHistory(directory: directory, maxItems: 2)
+        history.add(text: "a", sourceApp: "X")
+        history.togglePin(id: history.items[0].id)
+        history.add(text: "b", sourceApp: nil)
+        history.add(text: "a", sourceApp: nil)
+        #expect(history.items.map(\.searchText) == ["a", "b"])
+        #expect(history.items[0].isPinned)
+        history.add(text: "  \n", sourceApp: nil)
+        history.add(text: "c", sourceApp: nil)
+        history.add(text: "d", sourceApp: nil)
+        #expect(history.items.map(\.searchText) == ["d", "c", "a"])
+
+        let reloaded = ClipboardHistory(directory: directory, maxItems: 2)
+        #expect(reloaded.items == history.items)
+        let mode = try FileManager.default.attributesOfItem(
+            atPath: directory.appendingPathComponent("history.json").path)[.posixPermissions] as? Int
+        #expect(mode == 0o600)
+
+        reloaded.prune(now: Date().addingTimeInterval(31 * 86400))
+        #expect(reloaded.items.map(\.searchText) == ["a"])
+    }
+
+    @Test func removesUnreferencedImages() throws {
+        let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let history = ClipboardHistory(directory: directory)
+        history.add(png: Data([1, 2, 3]), sourceApp: nil)
+        guard case .image(let name) = history.items[0].content else { Issue.record("画像でない"); return }
+        #expect(FileManager.default.fileExists(atPath: history.imageURL(fileName: name).path))
+        history.removeAllUnpinned()
+        #expect(!FileManager.default.fileExists(atPath: history.imageURL(fileName: name).path))
+    }
+
+    @Test func keepsRichTextUntilDeleted() throws {
+        let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let history = ClipboardHistory(directory: directory)
+        let rich = ["public.rtf": Data([1]), "public.html": Data([2])]
+        history.add(text: "a", rich: rich, sourceApp: nil)
+        history.add(text: "a", sourceApp: nil)
+        let reloaded = ClipboardHistory(directory: directory)
+        #expect(reloaded.items.count == 1 && reloaded.richData(for: reloaded.items[0]) == rich)
+
+        reloaded.add(text: "big", rich: ["public.html": Data(count: ClipboardHistory.maxRichBytes + 1)], sourceApp: nil)
+        #expect(reloaded.items[0].richFileName == nil)
+        reloaded.removeAllUnpinned()
+        #expect(try FileManager.default.contentsOfDirectory(atPath: directory.appendingPathComponent("rich").path).isEmpty)
+    }
+
+    @Test func readsHistoryWithoutRichText() throws {
+        let json = #"{"id":"00000000-0000-0000-0000-000000000001","content":{"text":{"_0":"old"}},"date":0,"isPinned":true}"#
+        #expect(try JSONDecoder().decode(ClipboardItem.self, from: Data(json.utf8)).richFileName == nil)
+    }
+
+    @Test func partialConfigUsesDefaults() throws {
+        let config = try TOMLFile.decode(Config.self, from: "[clipboard]\nmaxItems = 10")
+        #expect(config.clipboard.maxItems == 10)
+        #expect(config.clipboard.enabled && config.hotkeys.launcher == "option+space")
+    }
+
     @Test func distinguishesOmittedAndEmptyHotkeys() throws {
         let omitted = try TOMLFile.decode(Config.self, from: "[hotkeys]")
         #expect(omitted.hotkeys.launcher == "option+space")
@@ -299,7 +362,7 @@ private func temporaryDirectory() throws -> URL {
         config.shortcuts = ["app:/a \"b\".app": .init(alias: "a\\", hotkey: "cmd+a"), "x": .init(alias: "x")]
         let text = try TOMLFile.text(for: config)
         #expect(try TOMLFile.decode(Config.self, from: text) == config)
-        #expect(text.hasPrefix("scriptDirectories = [\"~/.config/railgun/scripts\"]\n\n[hotkeys]\n"))
+        #expect(text.hasPrefix("scriptDirectories = [\"~/.config/railgun/scripts\"]\n\n[clipboard]\n"))
         #expect(text.hasSuffix("[shortcuts]\n\"app:/a \\\"b\\\".app\" = { alias = \"a\\\\\", hotkey = \"cmd+a\" }\nx = { alias = \"x\" }\n"))
     }
 

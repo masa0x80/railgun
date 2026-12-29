@@ -42,6 +42,8 @@ import Testing
         #expect(model.selectedItem?.title == "カレンダー")
         model.query = "1200*1.1"
         #expect(model.selectedItem?.title == "1,320")
+        model.query = "clipboard"
+        #expect(model.selectedItem?.title == "クリップボード履歴")
     }
 
     @Test func findsSettingsPanesByEitherName() {
@@ -55,6 +57,9 @@ import Testing
     }
 
     @Test func escapeGoesBackStepByStep() {
+        model.push(.clipboard)
+        model.escape()
+        #expect(model.stack.count == 1)
         model.query = "x"
         model.escape()
         #expect(model.query == "x" && hideCount == 1)
@@ -67,7 +72,33 @@ import Testing
         model.escape()
         model.present()
         #expect(model.query == "c" && model.selection == 1 && model.selectedItem?.id == selected)
+
+        model.clipboard.add(text: "abc", sourceApp: nil)
+        model.present(.clipboard)
+        model.query = "ab"
+        model.present()
+        #expect(model.stack.count == 2 && model.query == "ab")
+        model.present(.clipboard)
+        #expect(model.query == "ab")
+
+        model.performAction(at: model.selectedItem!.actions.count - 1)
+        guard case .confirmation = model.screen else { Issue.record("確認画面でない"); return }
+        model.present()
+        guard case .clipboard = model.screen else { Issue.record("確認画面が残っている"); return }
     }
+    @Test func managesClipboardHistory() {
+        model.clipboard.add(text: "first line\nsecond", sourceApp: "Notes")
+        model.clipboard.add(text: "other", sourceApp: nil)
+        var copied: ClipboardItem?
+        model.copyClipboardItem = { item, _ in copied = item }
+        model.push(.clipboard)
+        model.query = "second"
+        #expect(model.items.map(\.title) == ["first line second"])
+        model.submit()
+        #expect(copied?.content == .text("first line\nsecond"))
+        #expect(hideCount == 1)
+    }
+
     @Test func runsScripts() async throws {
         try await addScript("full.sh", """
             # title = "Full"
@@ -139,6 +170,46 @@ import Testing
         #expect(!model.moveFocus(1))
     }
 
+    @Test func pastesRichTextOnlyWhenAsked() throws {
+        // 利用者のクリップボードに触れないよう、専用のものを使う
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        let monitor = ClipboardMonitor(history: model.clipboard, pasteboard: pasteboard)
+        model.copyClipboardItem = { monitor.copy($0, keepsFormatting: $1) }
+        model.pasteCurrent = { true }
+
+        let styled = NSAttributedString(string: "太字", attributes: [.font: NSFont.boldSystemFont(ofSize: 20)])
+        let rtf = try #require(styled.rtf(from: NSRange(location: 0, length: styled.length)))
+        pasteboard.clearContents()
+        pasteboard.setData(rtf, forType: .rtf)
+        pasteboard.setData(Data("<b>太字</b>".utf8), forType: .html)
+        pasteboard.setString("太字", forType: .string)
+        monitor.poll()
+
+        model.push(.clipboard)
+        #expect(model.selectedItem?.actions.first?.title == "プレーンテキストで貼り付け")
+        model.submit()
+        #expect(pasteboard.string(forType: .string) == "太字")
+        #expect(pasteboard.data(forType: .rtf) == nil && pasteboard.data(forType: .html) == nil)
+
+        // プレーンで貼り付けたものが記録し直されても、書式は残る
+        monitor.poll()
+        model.refresh()
+        #expect(model.items.count == 1)
+        model.toggleActions()
+        let index = try #require(model.selectedItem?.actions.firstIndex { $0.title == "リッチテキストのまま貼り付け" })
+        model.actionSelection = index
+        model.submit()
+        #expect(pasteboard.data(forType: .rtf) == rtf)
+        #expect(pasteboard.data(forType: .html) == Data("<b>太字</b>".utf8))
+        #expect(pasteboard.string(forType: .string) == "太字")
+
+        // 書式のないテキストには項目を出さない
+        model.clipboard.add(text: "plain", sourceApp: nil)
+        model.refresh()
+        #expect(model.items[0].actions.first?.title == "貼り付け" && !model.performShortcut("r"))
+    }
+
     @Test func setsAliasAndHotkey() throws {
         var suspended: [Bool] = []
         model.suspendHotkeys = { suspended.append($0) }
@@ -183,6 +254,12 @@ import Testing
         model.isWindowVisible = { isVisible }
         model.showWindow = { isVisible = true }
         model.hide = { isVisible = false }
+
+        model.trigger(id: "command:clipboard")
+        guard case .clipboard = model.screen else { Issue.record("クリップボード画面でない"); return }
+        #expect(isVisible && model.stack.count == 2)
+        model.trigger(id: "command:clipboard")
+        #expect(!isVisible)
 
         try await addScript("quiet.sh", "# title = 'Quiet'\necho quiet")
         try await addScript("ask.sh", "# title = 'Ask'\n# arguments = [{ placeholder = 'Name' }]\necho ask")
@@ -229,6 +306,9 @@ import Testing
     /// 全画面を描画する。RAILGUN_SNAPSHOT_DIR を指定すると PNG を書き出す。
     @Test func rendersEveryScreen() async throws {
         _ = NSApplication.shared
+        model.clipboard.add(text: "見出し", rich: ["public.html": Data("<h1>見出し</h1>".utf8)], sourceApp: "Safari")
+        model.clipboard.add(text: "func hello() {\n    print(\"こんにちは\")\n}", sourceApp: "Xcode")
+        model.clipboard.add(text: "https://example.com", sourceApp: "Safari")
         try await addScript("a.sh", """
             # title = "翻訳"
             # mode = "fullOutput"
@@ -261,8 +341,48 @@ import Testing
             try await capture(name)
         }
         window.appearance = nil
+        model.query = "clip"
+        #expect(model.performShortcut("e"))
+        model.recordHotkey(keyCode: 9, modifiers: 0x0300)
+        try await capture("shortcut-form")
+        model.saveShortcut(.init(id: "command:clipboard", title: "", alias: "cb"))
+        model.query = "c"
+        try await capture("alias")
         model.query = "2000*1.08"
         try await capture("calculator")
+        model.present(.clipboard)
+        model.moveSelection(1)
+        try await capture("clipboard")
+        model.toggleActions()
+        try await capture("actions")
+        model.toggleActions()
+        model.moveSelection(1)
+        model.toggleActions()
+        try await capture("rich-actions")
+
+        // テキスト以外のプレビュー
+        let picture = NSImage(size: NSSize(width: 600, height: 400), flipped: false) { rect in
+            NSGradient(starting: .systemTeal, ending: .systemIndigo)?.draw(in: rect, angle: 30)
+            return true
+        }
+        let png = try #require(picture.tiffRepresentation.flatMap(NSBitmapImageRep.init)?.representation(using: .png, properties: [:]))
+        let pngFile = root.appendingPathComponent("写真.png")
+        try png.write(to: pngFile)
+        let textFile = root.appendingPathComponent("memo.txt")
+        try "プレビューの確認\n2 行目".write(to: textFile, atomically: true, encoding: .utf8)
+        #expect(FileFacts.describe(pngFile, isStoredImage: false).contains { $0.label == "寸法" })
+        model.clipboard.add(files: [pngFile.path, textFile.path, root.path, "/missing/file.pdf"], sourceApp: "Finder")
+        model.present(.root)
+        model.present(.clipboard)
+        try await Task.sleep(for: .milliseconds(1000))
+        try await capture("clipboard-files")
+        model.clipboard.add(files: [textFile.path], sourceApp: "Finder")
+        model.refresh()
+        try await Task.sleep(for: .milliseconds(1000))
+        try await capture("clipboard-file")
+        model.clipboard.add(png: png, sourceApp: "Preview")
+        model.refresh()
+        try await capture("clipboard-image")
         model.present(.root)
         model.query = "翻訳"
         model.setArgumentValue("こんにちは", at: 0)

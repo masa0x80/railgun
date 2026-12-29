@@ -156,6 +156,10 @@ import Testing
         #expect(try press(53))
         #expect(!model.isShowingActions && !hidden)
         #expect(try !press(0, "a"))
+        #expect(try press(36))
+        guard case .clipboard = model.screen else { Issue.record("クリップボード画面でない"); return }
+        #expect(try press(51))
+        #expect(model.stack.count == 1)
         #expect(try press(53))
         #expect(hidden)
     }

@@ -3,7 +3,7 @@ import Foundation
 public struct AppPaths: Sendable {
     /// config.toml / scripts。dotfiles で管理しやすい場所に置く。
     public let config: URL
-    /// 利用回数など、端末固有のデータ
+    /// クリップボード履歴や利用回数など、端末固有のデータ
     public let data: URL
 
     public init(config: URL, data: URL) {
@@ -27,6 +27,7 @@ public struct AppPaths: Sendable {
     public var scripts: URL { config.appendingPathComponent("scripts", isDirectory: true) }
     public var usageFile: URL { data.appendingPathComponent("usage.json") }
     public var windowFile: URL { data.appendingPathComponent("window.json") }
+    public var clipboard: URL { data.appendingPathComponent("clipboard", isDirectory: true) }
 }
 
 public enum JSONFile {
@@ -136,10 +137,35 @@ public struct Config: Equatable, Sendable, Codable {
         }
     }
 
+    public struct Clipboard: Equatable, Sendable, Codable {
+        public var enabled = true
+        public var maxItems = 500
+        public var maxDays = 30
+        /// このアプリが最前面のときのコピーは記録しない
+        public var excludedBundleIDs = [
+            "com.1password.1password",
+            "com.agilebits.onepassword7",
+            "com.bitwarden.desktop",
+            "com.apple.Passwords",
+            "com.apple.keychainaccess",
+        ]
+
+        public init() {}
+
+        public init(from decoder: any Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? enabled
+            maxItems = max(1, try c.decodeIfPresent(Int.self, forKey: .maxItems) ?? maxItems)
+            maxDays = max(1, try c.decodeIfPresent(Int.self, forKey: .maxDays) ?? maxDays)
+            excludedBundleIDs = try c.decodeIfPresent([String].self, forKey: .excludedBundleIDs) ?? excludedBundleIDs
+        }
+    }
+
     public var hotkeys = Hotkeys()
-    /// 項目の ID（例: command:reload、app:/Applications/Safari.app）ごとの設定
+    /// 項目の ID（例: command:clipboard、app:/Applications/Safari.app）ごとの設定
     public var shortcuts: [String: Shortcut] = [:]
     public var scriptDirectories = ["~/.config/railgun/scripts"]
+    public var clipboard = Clipboard()
 
     public init() {}
 
@@ -148,6 +174,7 @@ public struct Config: Equatable, Sendable, Codable {
         hotkeys = try c.decodeIfPresent(Hotkeys.self, forKey: .hotkeys) ?? hotkeys
         shortcuts = try c.decodeIfPresent([String: Shortcut].self, forKey: .shortcuts) ?? shortcuts
         scriptDirectories = try c.decodeIfPresent([String].self, forKey: .scriptDirectories) ?? scriptDirectories
+        clipboard = try c.decodeIfPresent(Clipboard.self, forKey: .clipboard) ?? clipboard
     }
 
     public var scriptDirectoryURLs: [URL] { scriptDirectories.map(Self.directoryURL) }

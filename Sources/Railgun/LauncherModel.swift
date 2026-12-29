@@ -7,7 +7,7 @@ import SwiftUI
 @Observable
 final class LauncherModel {
     enum Screen {
-        case root, scriptFolders
+        case root, clipboard, scriptFolders
         case scriptOutput(ScriptCommand)
         case shortcutForm(ShortcutDraft)
         case confirmation(Confirmation)
@@ -54,7 +54,7 @@ final class LauncherModel {
 
     var isList: Bool {
         switch screen {
-        case .root, .scriptFolders, .confirmation: true
+        case .root, .clipboard, .scriptFolders, .confirmation: true
         case .scriptOutput, .shortcutForm: false
         }
     }
@@ -72,6 +72,8 @@ final class LauncherModel {
     @ObservationIgnored var inlineResults: [String: (text: String, date: Date)] = [:]
     @ObservationIgnored var runningInline: Set<String> = []
 
+    @ObservationIgnored let clipboard: ClipboardHistory
+
     /// フォルダーの選択画面を出す。キャンセルなら空を返す
     @ObservationIgnored var chooseFolders: () async -> [URL] = { [] }
     @ObservationIgnored var hide: () -> Void = {}
@@ -82,11 +84,15 @@ final class LauncherModel {
     /// 記録中は、登録済みのホットキーが反応しないようにする
     @ObservationIgnored var suspendHotkeys: (Bool) -> Void = { _ in }
     @ObservationIgnored var resetWindowPosition: () -> Void = {}
+    @ObservationIgnored var copyClipboardItem: (_ item: ClipboardItem, _ keepsFormatting: Bool) -> Void = { _, _ in }
+    /// クリップボードの内容を最前面のアプリに貼り付ける。権限がなければ false
+    @ObservationIgnored var pasteCurrent: () -> Bool = { false }
     @ObservationIgnored var configDidChange: (Config) -> Void = { _ in }
 
     init(paths: AppPaths) {
         self.paths = paths
         usage = (try? JSONFile.read(Usage.self, from: paths.usageFile)) ?? Usage()
+        clipboard = ClipboardHistory(directory: paths.clipboard)
     }
 
     // MARK: - 設定とデータの読み込み
@@ -108,6 +114,9 @@ final class LauncherModel {
             succeeded = false
             notify("config.toml を読み込めません: \(Self.describe(error))", true)
         }
+        clipboard.maxItems = config.clipboard.maxItems
+        clipboard.maxAge = TimeInterval(config.clipboard.maxDays) * 86400
+        clipboard.prune()
         configDidChange(config)
         refresh()
         return succeeded
@@ -173,7 +182,7 @@ final class LauncherModel {
 
     func isShowing(_ screen: Screen) -> Bool {
         switch (screen, self.screen) {
-        case (.scriptFolders, .scriptFolders): true
+        case (.clipboard, .clipboard), (.scriptFolders, .scriptFolders): true
         default: false
         }
     }
@@ -256,6 +265,7 @@ final class LauncherModel {
         let selectedID = keepingSelection ? selectedItem?.id : nil
         items = switch screen {
         case .root: rootItems()
+        case .clipboard: clipboardItems()
         case .scriptFolders: scriptFolderItems()
         case .confirmation(let confirmation): confirmationItems(confirmation)
         case .scriptOutput, .shortcutForm: []
@@ -270,7 +280,10 @@ final class LauncherModel {
 
     var emptyMessage: String {
         if !query.isEmpty { return "「\(query)」に一致するものはありません" }
-        return "項目がありません"
+        return switch screen {
+        case .clipboard: config.clipboard.enabled ? "コピーした内容がここに並びます" : "履歴は config.toml で無効になっています"
+        default: "項目がありません"
+        }
     }
 
     func matches(_ query: String, _ texts: [String]) -> Bool {
@@ -416,6 +429,8 @@ final class LauncherModel {
                  }])
         }
         return [
+            command("clipboard", "クリップボード履歴", "list.clipboard", .iconRed,
+                    keywords: "clipboard history", presentation: .screen(.clipboard)) { [self] in push(.clipboard) },
             command("config", "設定ファイルを開く", "slider.horizontal.3", .iconGray,
                     keywords: "settings config preferences 環境設定") { [self] in open(paths.configFile) },
             command("scripts", "スクリプトのフォルダーを管理", "folder", .iconGreen,
@@ -436,6 +451,11 @@ final class LauncherModel {
             },
             command("reset-position", "ウインドウの位置を元に戻す", "macwindow", .iconGray,
                     keywords: "reset window position") { [self] in resetWindowPosition() },
+            command("accessibility", "アクセシビリティ権限を確認", "accessibility", .iconBlue,
+                    keywords: "accessibility permission") { [self] in
+                hide()
+                if Paster.isTrusted { notify("アクセシビリティ権限は許可されています", false) } else { Paster.requestTrust() }
+            },
             command("quit", "Railgun を終了", "power", .iconGray,
                     keywords: "quit exit") { NSApp.terminate(nil) },
         ]
@@ -468,4 +488,6 @@ final class LauncherModel {
         hide()
         if !NSWorkspace.shared.open(url) { notify("\(url.lastPathComponent) を開けませんでした", true) }
     }
+
+    static let pasteUnavailable = "コピーしました（自動貼り付けにはアクセシビリティ権限が必要です）"
 }

@@ -12,6 +12,7 @@ struct Item: Identifiable {
     var accessory = ""
     var icon: ItemIcon
     var section = ""
+    var detail: ItemDetail?
     /// 検索欄の横で入力する値（引数を持つスクリプトのみ）
     var arguments: [ScriptCommand.Argument] = []
     var alias: String?
@@ -38,6 +39,15 @@ enum ItemIcon {
     case file(String)
     case emoji(String)
     case image(URL)
+}
+
+struct ItemDetail {
+    var text = ""
+    var imageURL: URL?
+    /// 中身をプレビューするファイル
+    var files: [URL] = []
+    var isMonospaced = false
+    var metadata: [(label: String, value: String)] = []
 }
 
 struct ItemAction {

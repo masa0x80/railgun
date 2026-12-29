@@ -64,6 +64,7 @@ private struct SearchField: View {
 
     private var prompt: String {
         switch model.screen {
+        case .clipboard: "クリップボードの履歴を検索…"
         case .scriptFolders: "フォルダーを検索…"
         case .confirmation: "確認"
         default: "アプリやコマンドを検索、または計算式を入力…"
@@ -158,6 +159,13 @@ private struct ArgumentField: View {
 private struct ItemListView: View {
     let model: LauncherModel
 
+    private var showsDetail: Bool {
+        switch model.screen {
+        case .clipboard: model.selectedItem?.detail != nil
+        default: false
+        }
+    }
+
     var body: some View {
         if model.items.isEmpty {
             Text(model.emptyMessage)
@@ -166,6 +174,12 @@ private struct ItemListView: View {
         } else {
             HStack(spacing: 0) {
                 list
+                if showsDetail, let item = model.selectedItem, let detail = item.detail {
+                    Divider()
+                    DetailView(title: item.title, detail: detail)
+                        .id(item.id)
+                        .frame(width: 520)
+                }
             }
             .frame(maxHeight: .infinity)
         }
@@ -184,7 +198,7 @@ private struct ItemListView: View {
                                 .padding(.top, index == 0 ? 2 : 10)
                                 .padding(.bottom, 2)
                         }
-                        ItemRow(item: item, isSelected: index == model.selection)
+                        ItemRow(item: item, isSelected: index == model.selection, isCompact: showsDetail)
                             .onTapGesture(count: 2) {
                                 model.selection = index
                                 model.performAction(at: 0)
@@ -211,12 +225,22 @@ private struct ItemListView: View {
 private struct ItemRow: View {
     let item: Item
     let isSelected: Bool
+    let isCompact: Bool
 
     var body: some View {
         HStack(spacing: 10) {
             ItemIconView(icon: item.icon)
-            Text(item.title).lineLimit(1).layoutPriority(1)
-            Text(item.subtitle).foregroundStyle(.secondary).lineLimit(1)
+            if isCompact {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(item.title).lineLimit(1)
+                    if !item.subtitle.isEmpty {
+                        Text(item.subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                }
+            } else {
+                Text(item.title).lineLimit(1).layoutPriority(1)
+                Text(item.subtitle).foregroundStyle(.secondary).lineLimit(1)
+            }
             if let alias = item.alias { KeyCap(text: alias) }
             Spacer(minLength: 8)
             if let hotkey = item.hotkey { KeyCap(text: hotkey.symbol) }
@@ -286,6 +310,62 @@ private enum ImageCache {
         guard let image = NSImage(contentsOf: url) else { return nil }
         images.setObject(image, forKey: url as NSURL)
         return image
+    }
+}
+
+private struct DetailView: View {
+    let title: String
+    let detail: ItemDetail
+    @State private var facts: [(label: String, value: String)] = []
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                if let url = detail.imageURL, let image = ImageCache.image(url) {
+                    Image(nsImage: image).resizable().scaledToFit()
+                        .frame(maxWidth: .infinity, maxHeight: 360)
+                } else if !detail.files.isEmpty {
+                    FilePreview(files: detail.files)
+                    Text(title).font(.title3.weight(.semibold))
+                } else if !detail.isMonospaced {
+                    Text(title).font(.title3.weight(.semibold))
+                }
+                if detail.isMonospaced { text }
+                let metadata = facts + detail.metadata
+                if !metadata.isEmpty {
+                    Grid(alignment: .topLeading, horizontalSpacing: 14, verticalSpacing: 7) {
+                        ForEach(metadata, id: \.label) { entry in
+                            GridRow {
+                                Text(entry.label).foregroundStyle(.secondary).gridColumnAlignment(.leading)
+                                Text(entry.value).textSelection(.enabled)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                        }
+                    }
+                    .font(.callout)
+                }
+                if !detail.isMonospaced, !detail.text.isEmpty {
+                    Divider()
+                    text
+                }
+            }
+            .padding(16)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .onAppear {
+            if let url = detail.imageURL {
+                facts = FileFacts.describe(url, isStoredImage: true)
+            } else if detail.files.count == 1 {
+                facts = FileFacts.describe(detail.files[0], isStoredImage: false)
+            }
+        }
+    }
+
+    private var text: some View {
+        Text(detail.text)
+            .font(detail.isMonospaced ? .system(size: 12, design: .monospaced) : .callout)
+            .textSelection(.enabled)
+            .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 

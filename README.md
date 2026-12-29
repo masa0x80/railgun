@@ -35,6 +35,7 @@ make test
 - **電卓**: `1200*1.1`、`200+10%`、`2^10`、`sqrt(2)`、`10%3`（剰余）など。全角のままでも計算できます。
 - **スクリプト**: シェルスクリプトなどを、引数を入力して実行できます（下記）。
 - **エイリアスとホットキー**: コマンド・アプリ・スクリプトを選んで `⌘E` を押すと設定できます。ホットキーは他のアプリを使っているときも効きます。
+- **クリップボード履歴**: テキスト・画像・ファイルを記録します。画像と、ファイルの中身（画像・PDF・動画など）はプレビューできます。書式付きのテキストは、`⏎` でプレーンテキストとして、`⌘K` のメニュー（または `⌘R`）で書式ごと貼り付けます。検索とピン留めもできます。
 
 ### スクリプトの書き方
 
@@ -71,6 +72,15 @@ open "https://translate.google.com/?text=$1&tl=${2:-ja}"
 
 引数のあるスクリプトを選ぶと、検索欄の右に入力欄が出ます。`Tab` で移動し、`⏎` で実行します。選択肢は `↑` `↓` で切り替えます。出力の色は取り除いて表示します。
 
+## 権限
+
+| 権限 | 用途 |
+| --- | --- |
+| アクセシビリティ | 他のアプリへの貼り付け。なければコピーだけを行います |
+| 他のアプリからのペースト | クリップボードの記録。確認が出たら、システム設定で「常に許可」にしてください |
+
+既定のアドホック署名では、ビルドし直すとアクセシビリティなどの権限を許可し直す必要があります。証明書があれば、名前を環境変数 `LOCAL_CODESIGN_IDENTITY` に設定しておくと、その証明書で署名するので避けられます。一度その証明書でインストールすれば、次からは環境変数のないシェルで実行しても同じ証明書を使います。1 回だけ変えるときは `make install CODESIGN_IDENTITY="Apple Development: ..."` とします。
+
 ## 設定
 
 `~/.config/railgun/config.toml`（初回起動時に作成）。編集後は「設定とスクリプトを再読み込み」を実行します。
@@ -82,18 +92,26 @@ scriptDirectories = ["~/.config/railgun/scripts", "~/dotfiles/scripts"]
 launcher = "option+space"  # "" にすると割り当てない
 
 [shortcuts]
+"command:clipboard" = { alias = "cb", hotkey = "cmd+shift+v" }
 "app:/Applications/Safari.app" = { hotkey = "option+s" }
+
+[clipboard]
+enabled = true
+maxItems = 500
+maxDays = 30
+excludedBundleIDs = ["com.1password.1password"]
 ```
 
 Railgun の画面から設定を変えたときは、変わった値だけを書き換えるので、コメントや並びは残ります。日時の値には対応していません。
 
 ## データの扱い
 
+- クリップボード履歴は `~/Library/Application Support/Railgun` に**暗号化せず**保存します（本人だけが読める権限）。パスワード管理ソフトが「記録しない」と印を付けた内容と、`excludedBundleIDs` のアプリからのコピーは記録しません。
 - Railgun 自体は通信しません。
 
 ## 開発
 
-- `Sources/RailgunCore`: 電卓・検索・スクリプトなどのロジック
+- `Sources/RailgunCore`: 電卓・検索・スクリプト・履歴などのロジック
 - `Sources/Railgun`: 画面と OS との連携
 
 `RAILGUN_HOME=/path/to/dir` を指定すると、設定とデータの保存先を切り替えて起動できます。`RAILGUN_SNAPSHOT_DIR=/path/to/dir make test` で各画面の PNG を書き出します。

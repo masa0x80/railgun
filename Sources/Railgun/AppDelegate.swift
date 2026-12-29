@@ -5,7 +5,9 @@ import ServiceManagement
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let model = LauncherModel(paths: .standard)
     private let hud = HUD()
+    private let paster = Paster()
     private let hotkeys = HotkeyCenter()
+    private lazy var monitor = ClipboardMonitor(history: model.clipboard)
     private lazy var panel = LauncherPanel(model: model)
     private var statusItem: NSStatusItem?
     private let loginItem = NSMenuItem(title: "ログイン時に起動", action: #selector(toggleLoginItem), keyEquivalent: "")
@@ -49,7 +51,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if isSuspended { self.hotkeys.unregisterAll() } else { self.registerHotkeys(self.model.config) }
         }
         model.resetWindowPosition = { [weak self] in self?.panel.resetPosition() }
+        model.copyClipboardItem = { [weak self] in self?.monitor.copy($0, keepsFormatting: $1) }
+        model.pasteCurrent = { [paster] in
+            guard Self.ensureTrusted() else { return false }
+            paster.pasteCurrent()
+            return true
+        }
         model.configDidChange = { [weak self] in self?.apply($0) }
+        monitor.onChange = { [weak self] in
+            guard let self, self.panel.isVisible else { return }
+            self.model.refresh()
+        }
     }
 
     /// 選択画面を出している間はランチャーが閉じるので、終わったら開き直す。
@@ -67,7 +79,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return response == .OK ? dialog.urls : []
     }
 
+    private static func ensureTrusted() -> Bool {
+        if Paster.isTrusted { return true }
+        Paster.requestTrust()
+        return false
+    }
+
     private func apply(_ config: Config) {
+        monitor.excludedBundleIDs = Set(config.clipboard.excludedBundleIDs)
+        config.clipboard.enabled ? monitor.start() : monitor.stop()
         registerHotkeys(config)
     }
 
