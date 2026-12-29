@@ -146,6 +146,7 @@ final class LauncherPanel: NSPanel {
                 return true
             }
             if model.performShortcut(key) { return true }
+            if key == "z", model.undoChange() { return true }
         }
         if case .scriptOutput = model.screen, key == "c", !hasSelectedText {
             model.copyScriptOutput()

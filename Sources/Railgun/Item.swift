@@ -12,6 +12,8 @@ struct Item: Identifiable {
     var accessory = ""
     var icon: ItemIcon
     var section = ""
+    /// 終わった予定など、暗く表示する項目
+    var isDimmed = false
     var detail: ItemDetail?
     /// 検索欄の横で入力する値（引数を持つスクリプトのみ）
     var arguments: [ScriptCommand.Argument] = []

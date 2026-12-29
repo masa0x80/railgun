@@ -7,6 +7,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let hud = HUD()
     private let paster = Paster()
     private let hotkeys = HotkeyCenter()
+    private let calendar = CalendarService()
     private let expander = SnippetExpander()
     private lazy var monitor = ClipboardMonitor(history: model.clipboard)
     private lazy var panel = LauncherPanel(model: model)
@@ -21,10 +22,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         connect()
         setUpStatusItem()
+        calendar.reload()
         model.reloadFiles()
         Task { await model.rescan() }
 
-        // 開いている間だけ、inline スクリプトを更新する
+        // 開いている間だけ、残り時間の表示と inline スクリプトを更新する
         let timer = Timer(timeInterval: 10, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self, self.panel.isVisible else { return }
@@ -44,6 +46,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func connect() {
         model.hide = { [weak self] in self?.panel.orderOut(nil) }
         model.notify = { [weak self] in self?.hud.show($0, isError: $1) }
+        model.calendarAccess = { [calendar] in calendar.access }
+        model.calendarEvents = { [calendar] in calendar.events }
+        model.requestCalendarAccess = { [calendar] in await calendar.requestAccess() }
         model.chooseFolders = { [weak self] in self?.chooseFolders() ?? [] }
         model.isWindowVisible = { [weak self] in self?.panel.isVisible ?? false }
         model.showWindow = { [weak self] in self?.showPanel() }
@@ -64,6 +69,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return true
         }
         model.configDidChange = { [weak self] in self?.apply($0) }
+        model.calendars = { [calendar] in calendar.calendars }
+        model.saveEvent = { [calendar] in try calendar.save($0) }
+        model.deleteEvent = { [calendar] in try calendar.delete($0, includingFuture: $1) }
+        calendar.onChange = { [weak self] in self?.model.refresh() }
         monitor.onChange = { [weak self] in
             guard let self, self.panel.isVisible else { return }
             self.model.refresh()
@@ -130,6 +139,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func showPanel() {
+        calendar.reload()
         model.refresh()
         panel.show()
         Task { await model.rescan() }

@@ -1,4 +1,5 @@
 import AppKit
+import EventKit
 import RailgunCore
 import SwiftUI
 import Testing
@@ -35,6 +36,21 @@ import Testing
         #expect(condition())
     }
 
+    private func sampleEvents() -> [CalendarEvent] {
+        let now = Date()
+        return [
+            CalendarEvent(
+                id: "1", title: "週次定例", start: now.addingTimeInterval(600), end: now.addingTimeInterval(4200),
+                calendarName: "仕事", location: "会議室A", organizer: "Sato",
+                attendees: ["Sato（参加）", "Suzuki"], notes: "<b>議題</b><br>進捗の共有",
+                meeting: MeetingLink.detect(in: ["https://zoom.us/j/123456789?pwd=abc"])),
+            CalendarEvent(
+                id: "2", title: "1on1", start: now.addingTimeInterval(7200), end: now.addingTimeInterval(9000),
+                calendarName: "仕事", meeting: MeetingLink.detect(in: ["https://meet.google.com/abc-defg-hij"])),
+            CalendarEvent(id: "3", title: "締め切り", start: now, end: now.addingTimeInterval(86400), isAllDay: true),
+        ]
+    }
+
     @Test func searchesAppsAndCalculates() {
         model.query = "calculator"
         #expect(model.selectedItem?.title == "計算機")
@@ -66,12 +82,12 @@ import Testing
     }
 
     @Test func restoresPreviousInput() {
-        model.query = "c"
+        model.query = "カ"
         model.selection = 1
         let selected = model.selectedItem?.id
         model.escape()
         model.present()
-        #expect(model.query == "c" && model.selection == 1 && model.selectedItem?.id == selected)
+        #expect(model.query == "カ" && model.selection == 1 && model.selectedItem?.id == selected)
 
         model.clipboard.add(text: "abc", sourceApp: nil)
         model.present(.clipboard)
@@ -128,6 +144,65 @@ import Testing
         model.saveSnippet(.init(snippet: Snippet(name: "A", text: "a"), isNew: true))
         #expect(try String(contentsOf: model.paths.snippetsFile, encoding: .utf8) == "[broken")
     }
+
+    @Test func showsMeetings() {
+        #expect(!model.items.contains { $0.section == "まもなくの予定" })
+        model.calendarAccess = { .granted }
+        model.calendarEvents = sampleEvents
+        model.present()
+        #expect(model.items.first?.title == "週次定例")
+        #expect(model.items.first?.actions.first?.title == "Zoom に参加")
+        model.push(.calendar)
+        #expect(model.items.count == 4)
+        #expect(model.items[0].detail?.text == "議題\n進捗の共有")
+        #expect(model.items[1].actions.first?.title == "Google Meet に参加")
+        #expect(model.items[2].actions.first?.title == "カレンダーで開く")
+    }
+
+    @Test func selectsCurrentEvent() {
+        let now = Date()
+        func event(_ id: String, _ from: Double, _ to: Double, isAllDay: Bool = false) -> CalendarEvent {
+            CalendarEvent(id: id, title: id, start: now.addingTimeInterval(from * 60), end: now.addingTimeInterval(to * 60), isAllDay: isAllDay)
+        }
+        let allDay = event("終日", -600, 600, isAllDay: true)
+        let past = event("朝会", -120, -60)
+        let long = event("作業", -90, 60)
+        let ongoing = event("定例", -10, 50)
+        let next = event("面談", 30, 60)
+        var events = [allDay, past, long, ongoing, next]
+        model.calendarAccess = { .granted }
+        model.calendarEvents = { events }
+
+        // 終わった予定も暗くして残し、後から始まった進行中の予定を選ぶ
+        model.present(.calendar)
+        #expect(model.items.map(\.title) == ["終日", "朝会", "作業", "定例", "面談", "予定を作成"])
+        #expect(model.items.map(\.isDimmed) == [false, true, false, false, false, false])
+        #expect(model.items[1].accessory == "終了")
+        #expect(model.selectedItem?.title == "定例")
+
+        // 予定が更新されても、自分で選んだ項目（先頭を含む）は変えない
+        model.selection = 0
+        model.refresh()
+        #expect(model.selectedItem?.title == "終日")
+
+        // 開き直すと、そのときの予定を選び直す。進行中がなければ次の予定
+        events = [allDay, past, next]
+        model.present()
+        #expect(model.selectedItem?.title == "面談")
+
+        // 時刻のある予定が残っていなければ終日の予定
+        events = [past, allDay]
+        model.present(.calendar)
+        #expect(model.selectedItem?.title == "終日")
+
+        // 検索中の選択は、開き直しても保つ
+        events = [allDay, past, next]
+        model.query = "朝会"
+        #expect(model.selectedItem?.title == "朝会")
+        model.present()
+        #expect(model.selectedItem?.title == "朝会")
+    }
+
     @Test func managesClipboardHistory() {
         model.clipboard.add(text: "first line\nsecond", sourceApp: "Notes")
         model.clipboard.add(text: "other", sourceApp: nil)
@@ -345,9 +420,145 @@ import Testing
         #expect(try String(contentsOf: model.paths.configFile, encoding: .utf8) == "{broken")
     }
 
+    @Test func opensNextScreenWithTab() {
+        model.query = "予定を表示"
+        #expect(model.openNextScreen())
+        guard case .calendar = model.screen else { Issue.record("画面が開かない"); return }
+        model.pop()
+        // アプリや、画面のないコマンドは Tab では実行しない
+        model.query = "calculator"
+        #expect(!model.openNextScreen())
+        model.query = "ウインドウの位置"
+        #expect(model.selectedItem?.id == "command:reset-position" && !model.openNextScreen())
+        // 操作の一覧を出している間は進まない
+        model.query = "スニペットを検索"
+        model.toggleActions()
+        #expect(!model.openNextScreen())
+    }
+
+    @Test func deletesEventsAfterConfirmation() throws {
+        let now = Date()
+        var events = [
+            CalendarEvent(id: "a", title: "単発", start: now, end: now.addingTimeInterval(60), isEditable: true),
+            CalendarEvent(id: "b", title: "毎週", start: now.addingTimeInterval(600), end: now.addingTimeInterval(900),
+                          attendees: ["Sato"], isRecurring: true, canDeleteFuture: true, isEditable: true),
+            CalendarEvent(id: "c", title: "招待", start: now.addingTimeInterval(1200), end: now.addingTimeInterval(1500)),
+        ]
+        var deleted: [String] = []
+        model.calendarAccess = { .granted }
+        model.calendarEvents = { events }
+        model.deleteEvent = { event, includingFuture in
+            deleted.append(event.id + (includingFuture ? "+" : ""))
+            events.removeAll { $0.id == event.id }
+            return { events.insert(event, at: 0) }
+        }
+        model.present(.calendar)
+
+        // 確認で取り消せば消さない
+        model.selection = 0
+        #expect(model.performShortcut("d"))
+        #expect(deleted.isEmpty && model.items.map(\.title) == ["削除", "キャンセル"])
+        model.selection = 1
+        model.submit()
+        #expect(deleted.isEmpty)
+        model.selection = 0
+        #expect(model.performShortcut("d"))
+        model.submit()
+        #expect(deleted == ["a"] && model.items.first?.title == "毎週")
+        #expect(model.undoChange() && events.map(\.id) == ["a", "b", "c"] && model.items.first?.title == "単発")
+        #expect(!model.undoChange())
+        events.removeFirst()
+        model.refresh()
+
+        // 繰り返しは、この回だけか以降すべてかを選べる
+        model.selection = 0
+        let index = try #require(model.selectedItem?.actions.firstIndex { $0.title == "これ以降の予定をすべて削除" })
+        model.performAction(at: index)
+        #expect(model.items.first?.section.contains("以降") == true && model.items.first?.section.contains("参加者") == true)
+        model.submit()
+        #expect(deleted == ["a", "b+"])
+
+        // 変更できない予定には出さない
+        model.selection = 0
+        #expect(model.selectedItem?.title == "招待" && !model.performShortcut("d"))
+    }
+
+    @Test func copiesDeletedEvents() {
+        let store = EKEventStore()
+        let original = EKEvent(eventStore: store)
+        let start = Calendar.current.date(from: DateComponents(year: 2027, month: 1, day: 4, hour: 9))!
+        original.title = "定例"
+        original.location = "会議室"
+        original.notes = "メモ"
+        original.url = URL(string: "https://example.com")
+        original.startDate = start
+        original.endDate = start.addingTimeInterval(1800)
+        original.addAlarm(EKAlarm(relativeOffset: -600))
+        original.addRecurrenceRule(EKRecurrenceRule(recurrenceWith: .weekly, interval: 2, end: EKRecurrenceEnd(occurrenceCount: 10)))
+
+        // これ以降の削除は、残りの回数の繰り返しとして戻す
+        let series = EKEvent(eventStore: store)
+        CalendarService.copier(of: original, includingFuture: true, remaining: 4)(series)
+        #expect(series.title == "定例" && series.location == "会議室" && series.notes == "メモ" && series.url == original.url)
+        #expect(series.startDate == start && series.endDate == original.endDate && !series.isAllDay)
+        #expect(series.alarms?.map(\.relativeOffset) == [-600])
+        #expect(series.recurrenceRules?.first?.interval == 2 && series.recurrenceRules?.first?.recurrenceEnd?.occurrenceCount == 4)
+
+        // 1 回だけの削除は、単独の予定として戻す
+        let single = EKEvent(eventStore: store)
+        CalendarService.copier(of: original, includingFuture: false)(single)
+        #expect(single.startDate == start && !single.hasRecurrenceRules)
+
+        let allDay = EKEvent(eventStore: store)
+        allDay.isAllDay = true
+        allDay.startDate = start
+        allDay.endDate = start
+        let copy = EKEvent(eventStore: store)
+        CalendarService.copier(of: allDay, includingFuture: false)(copy)
+        #expect(copy.isAllDay && Calendar.current.isDate(copy.startDate, inSameDayAs: start)
+            && Calendar.current.isDate(copy.endDate, inSameDayAs: start))
+    }
+
+    @Test func createsAndEditsEvents() {
+        struct Failure: Error {}
+        var saved: [EventDraft] = []
+        model.calendarAccess = { .granted }
+        model.saveEvent = { saved.append($0) }
+        model.present(.calendar)
+        model.query = "明日 14:00-15:30 打ち合わせ"
+        model.submit()
+        guard case .eventForm(var draft) = model.screen else { Issue.record("フォームが開かない"); return }
+        #expect(draft.title == "打ち合わせ" && !draft.isAllDay && draft.end.timeIntervalSince(draft.start) == 5400)
+
+        let end = draft.end
+        draft.end = draft.start
+        model.submitEvent(draft)
+        draft.end = end
+        draft.url = "これは URL ではない"
+        model.submitEvent(draft)
+        #expect(saved.isEmpty && messages.count == 2)
+
+        // 終日は、最初の日の始まりから最後の日の終わりまで
+        draft.url = ""
+        draft.isAllDay = true
+        model.submitEvent(draft)
+        let day = Calendar.current.startOfDay(for: draft.start)
+        #expect(saved.first?.start == day)
+        #expect(saved.first.map { Calendar.current.isDate($0.end, inSameDayAs: day) } == true)
+
+        // 保存に失敗したら、入力を残したままにする
+        model.saveEvent = { _ in throw Failure() }
+        model.createEvent(from: "会議")
+        guard case .eventForm(let failing) = model.screen else { Issue.record("フォームが開かない"); return }
+        model.submitEvent(failing)
+        #expect(!model.isList && messages.last?.isError == true)
+    }
+
     /// 全画面を描画する。RAILGUN_SNAPSHOT_DIR を指定すると PNG を書き出す。
     @Test func rendersEveryScreen() async throws {
         _ = NSApplication.shared
+        model.calendarAccess = { .granted }
+        model.calendarEvents = sampleEvents
         model.clipboard.add(text: "見出し", rich: ["public.html": Data("<h1>見出し</h1>".utf8)], sourceApp: "Safari")
         model.clipboard.add(text: "func hello() {\n    print(\"こんにちは\")\n}", sourceApp: "Xcode")
         model.clipboard.add(text: "https://example.com", sourceApp: "Safari")
@@ -393,6 +604,27 @@ import Testing
         try await capture("alias")
         model.query = "2000*1.08"
         try await capture("calculator")
+        let now = Date()
+        model.calendarEvents = { [self] in
+            // 進行中の予定まで自動でスクロールすることも確かめられるよう、終わった予定を多めに置く
+            [CalendarEvent(id: "all", title: "締め切り", start: now.addingTimeInterval(-36000), end: now.addingTimeInterval(36000), isAllDay: true)]
+                + (0..<12).map { index in
+                    let start = now.addingTimeInterval(Double(index - 14) * 1800)
+                    return CalendarEvent(id: "past\(index)", title: "終わった予定 \(index + 1)", start: start, end: start.addingTimeInterval(1500))
+                }
+                + [CalendarEvent(id: "now", title: "進行中の会議", start: now.addingTimeInterval(-600), end: now.addingTimeInterval(1800))]
+                + sampleEvents().filter { !$0.isAllDay }
+        }
+        model.present(.calendar)
+        try await capture("calendar")
+        model.calendars = { [.init(id: "c", title: "仕事", isDefault: true), .init(id: "d", title: "個人")] }
+        model.present(.calendar)
+        model.query = "明日 14:00-15:30 打ち合わせ"
+        try await capture("calendar-query")
+        var event = sampleEvents()[0]
+        (event.isRecurring, event.calendarID) = (true, "c")
+        model.push(.eventForm(EventDraft(original: event, title: event.title, start: event.start, end: event.end, calendarID: "c", location: "会議室A", notes: "進捗の共有")))
+        try await capture("event-form")
         model.present(.clipboard)
         model.moveSelection(1)
         try await capture("clipboard")

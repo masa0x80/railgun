@@ -27,6 +27,10 @@ struct LauncherView: View {
                 FormHeader(title: draft.title, back: model.pop)
                 Divider()
                 ShortcutFormView(model: model, draft: draft)
+            case .eventForm(let draft):
+                FormHeader(title: draft.original == nil ? "予定を作成" : "予定を編集", back: model.pop)
+                Divider()
+                EventFormView(model: model, draft: draft)
             default:
                 SearchField(model: model)
                 Divider()
@@ -70,6 +74,7 @@ private struct SearchField: View {
         switch model.screen {
         case .clipboard: "クリップボードの履歴を検索…"
         case .snippets: "スニペットを検索…"
+        case .calendar: "予定を検索…"
         case .scriptFolders: "フォルダーを検索…"
         case .confirmation: "確認"
         default: "アプリやコマンドを検索、または計算式を入力…"
@@ -166,7 +171,7 @@ private struct ItemListView: View {
 
     private var showsDetail: Bool {
         switch model.screen {
-        case .clipboard, .snippets: model.selectedItem?.detail != nil
+        case .clipboard, .snippets, .calendar: model.selectedItem?.detail != nil
         default: false
         }
     }
@@ -251,6 +256,7 @@ private struct ItemRow: View {
             if let hotkey = item.hotkey { KeyCap(text: hotkey.symbol) }
             Text(item.accessory).font(.caption).foregroundStyle(.secondary).lineLimit(1).fixedSize()
         }
+        .opacity(item.isDimmed ? 0.4 : 1)
         .padding(.horizontal, 10)
         .frame(height: 51)
         .background(.primary.opacity(isSelected ? 0.1 : 0), in: RoundedRectangle(cornerRadius: Radius.row, style: .continuous))

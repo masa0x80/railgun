@@ -65,6 +65,37 @@ private func temporaryDirectory() throws -> URL {
     }
 }
 
+@Suite struct MeetingLinkTests {
+    @Test func findsZoomInNotes() throws {
+        let notes = "参加: https://example.zoom.us/j/123456789?pwd=abc.1&amp;x=1。\n電話: https://zoom.us/u/xyz"
+        let link = try #require(MeetingLink.detect(in: [nil, "会議室A", notes]))
+        #expect(link.service == .zoom)
+        #expect(link.url.absoluteString == "https://example.zoom.us/j/123456789?pwd=abc.1&x=1")
+        #expect(link.zoomAppURL?.absoluteString
+            == "zoommtg://example.zoom.us/join?action=join&confno=123456789&pwd=abc.1")
+    }
+
+    @Test func findsMeet() {
+        let link = MeetingLink.detect(in: ["<a href=\"https://meet.google.com/abc-defg-hij\">参加</a>"])
+        #expect(link?.service == .googleMeet)
+        #expect(link?.url.absoluteString == "https://meet.google.com/abc-defg-hij")
+        #expect(link?.zoomAppURL == nil)
+    }
+
+    @Test func unwrapsGoogleRedirect() {
+        let link = MeetingLink.detect(in: ["https://www.google.com/url?q=https%3A%2F%2Fzoom.us%2Fj%2F99&sa=D"])
+        #expect(link?.url.absoluteString == "https://zoom.us/j/99")
+    }
+
+    @Test(arguments: [
+        "https://zoom.us.evil.com/j/1", "https://evilzoom.us/j/1", "https://zoom.us@evil.com/j/1",
+        "https://zoom.us/pricing", "https://meet.google.com/", "https://example.com/meet.google.com/abc-defg-hij",
+    ])
+    func rejectsOthers(text: String) {
+        #expect(MeetingLink.detect(in: [text]) == nil)
+    }
+}
+
 @Suite struct ScriptCommandTests {
     private let source = """
         #!/bin/bash
@@ -405,6 +436,27 @@ private func temporaryDirectory() throws -> URL {
         let apps = InstalledApp.scan()
         #expect(apps.contains { $0.fileName == "Calculator" })
         #expect(apps.contains { $0.fileName == "Finder" })
+    }
+
+    @Test func readsDatesFromText() throws {
+        let calendar = Calendar.current
+        let dentist = try #require(DateText.parse("明日10時に歯医者"))
+        #expect(dentist.title == "歯医者" && dentist.hasTime && dentist.end == nil)
+        #expect(calendar.isDateInTomorrow(dentist.start) && calendar.component(.hour, from: dentist.start) == 10)
+
+        let dayOnly = try #require(DateText.parse("明日 歯医者"))
+        #expect(dayOnly.title == "歯医者" && !dayOnly.hasTime)
+
+        let meeting = try #require(DateText.parse("打ち合わせ 1/15 14:00-15:30"))
+        #expect(meeting.title == "打ち合わせ" && meeting.end?.timeIntervalSince(meeting.start) == 5400)
+
+        let now = Date()
+        let call = try #require(DateText.parse("30分後に電話", now: now))
+        #expect(call.title == "電話" && call.hasTime && call.start.timeIntervalSince(now) == 1800)
+
+        #expect(DateText.parse("明日")?.title == "明日")
+        #expect(DateText.parse("tomorrow 3pm dentist")?.hasTime == true)
+        #expect(DateText.parse("牛乳を買う") == nil)
     }
 }
 

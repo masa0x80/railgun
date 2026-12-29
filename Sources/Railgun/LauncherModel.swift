@@ -7,11 +7,18 @@ import SwiftUI
 @Observable
 final class LauncherModel {
     enum Screen {
-        case root, clipboard, snippets, scriptFolders
+        case root, clipboard, snippets, calendar, scriptFolders
         case scriptOutput(ScriptCommand)
         case snippetForm(SnippetDraft)
         case shortcutForm(ShortcutDraft)
+        case eventForm(EventDraft)
         case confirmation(Confirmation)
+    }
+
+    /// ⌘Z で元に戻す操作
+    struct ChangeUndo {
+        var message: String
+        var perform: () throws -> Void
     }
 
     struct Confirmation {
@@ -55,8 +62,8 @@ final class LauncherModel {
 
     var isList: Bool {
         switch screen {
-        case .root, .clipboard, .snippets, .scriptFolders, .confirmation: true
-        case .scriptOutput, .snippetForm, .shortcutForm: false
+        case .root, .clipboard, .snippets, .calendar, .scriptFolders, .confirmation: true
+        case .scriptOutput, .snippetForm, .shortcutForm, .eventForm: false
         }
     }
 
@@ -75,6 +82,16 @@ final class LauncherModel {
     @ObservationIgnored var runningInline: Set<String> = []
 
     @ObservationIgnored let clipboard: ClipboardHistory
+    @ObservationIgnored var calendarAccess: () -> CalendarService.Access = { .denied }
+    @ObservationIgnored var calendarEvents: () -> [CalendarEvent] = { [] }
+    @ObservationIgnored var requestCalendarAccess: () async -> Bool = { false }
+
+    @ObservationIgnored var calendars: () -> [CalendarChoice] = { [] }
+    @ObservationIgnored var saveEvent: (EventDraft) throws -> Void = { _ in }
+    /// 予定の削除。⌘Z で新しいものから順に戻す
+    @ObservationIgnored var eventUndos: [ChangeUndo] = []
+    /// 削除して、元に戻す処理を返す
+    @ObservationIgnored var deleteEvent: (_ event: CalendarEvent, _ includingFuture: Bool) throws -> () throws -> Void = { _, _ in {} }
 
     /// フォルダーの選択画面を出す。キャンセルなら空を返す
     @ObservationIgnored var chooseFolders: () async -> [URL] = { [] }
@@ -181,7 +198,8 @@ final class LauncherModel {
             focusedField = .query
             // 開いてすぐの Enter で、前回の確認をうっかり承認しないようにする
             if case .confirmation = self.screen { pop() }
-            refresh()
+            // 予定は時間とともに変わるので、検索中でなければ今の予定を選び直す
+            if case .calendar = self.screen, query.isEmpty { refresh(keepingSelection: false) } else { refresh() }
             return
         }
         cancelScript()
@@ -191,7 +209,7 @@ final class LauncherModel {
 
     func isShowing(_ screen: Screen) -> Bool {
         switch (screen, self.screen) {
-        case (.clipboard, .clipboard), (.snippets, .snippets), (.scriptFolders, .scriptFolders): true
+        case (.clipboard, .clipboard), (.snippets, .snippets), (.calendar, .calendar), (.scriptFolders, .scriptFolders): true
         default: false
         }
     }
@@ -276,11 +294,14 @@ final class LauncherModel {
         case .root: rootItems()
         case .clipboard: clipboardItems()
         case .snippets: snippetItems()
+        case .calendar: calendarItems()
         case .scriptFolders: scriptFolderItems()
         case .confirmation(let confirmation): confirmationItems(confirmation)
-        case .scriptOutput, .snippetForm, .shortcutForm: []
+        case .scriptOutput, .snippetForm, .shortcutForm, .eventForm: []
         }
-        if selection != 0, let index = items.firstIndex(where: { $0.id == selectedID }) {
+        if case .calendar = screen {
+            selection = items.firstIndex { $0.id == selectedID } ?? currentEventIndex()
+        } else if selection != 0, let index = items.firstIndex(where: { $0.id == selectedID }) {
             selection = index
         } else {
             selection = min(selection, max(0, items.count - 1))
@@ -292,6 +313,7 @@ final class LauncherModel {
         if !query.isEmpty { return "「\(query)」に一致するものはありません" }
         return switch screen {
         case .clipboard: config.clipboard.enabled ? "コピーした内容がここに並びます" : "履歴は config.toml で無効になっています"
+        case .calendar: "7 日以内の予定はありません"
         default: "項目がありません"
         }
     }
@@ -310,6 +332,10 @@ final class LauncherModel {
         let now = Date()
         let query = query.trimmingCharacters(in: .whitespaces)
         if query.isEmpty {
+            let meetings = calendarEvents()
+                .filter { !$0.isAllDay && $0.end > now && $0.start < now.addingTimeInterval(3600) }
+                .prefix(3)
+                .map { eventItem($0, section: "まもなくの予定", now: now) }
             let rest = launchableItems()
             let recent = rest
                 .map { ($0, usage.bonus($0.id, now: now)) }
@@ -322,7 +348,7 @@ final class LauncherModel {
                     return item
                 }
             let shown = Set(recent.map(\.id))
-            return recent + rest.filter { !shown.contains($0.id) }
+            return meetings + recent + rest.filter { !shown.contains($0.id) }
         }
 
         var results: [Item] = []
@@ -341,6 +367,9 @@ final class LauncherModel {
             } else {
                 add(item, [item.title, item.keywords, item.alias ?? ""])
             }
+        }
+        for event in calendarEvents() where event.end > now && Calendar.current.isDateInToday(event.start) {
+            add(eventItem(event, section: "", now: now), [event.title])
         }
         let sorted = scored.sorted {
             $0.score != $1.score
@@ -445,6 +474,10 @@ final class LauncherModel {
                     keywords: "snippets search", presentation: .screen(.snippets)) { [self] in push(.snippets) },
             command("new-snippet", "スニペットを作成", "plus", .iconViolet,
                     keywords: "create new snippet", presentation: .window) { [self] in editSnippet(nil) },
+            command("calendar", "予定を表示", "calendar", .iconBlue,
+                    keywords: "calendar schedule meeting カレンダー 会議", presentation: .screen(.calendar)) { [self] in push(.calendar) },
+            command("new-event", "予定を作成", "calendar.badge.plus", .iconBlue,
+                    keywords: "create new event calendar 登録 追加 カレンダー", presentation: .window) { [self] in createEvent() },
             command("config", "設定ファイルを開く", "slider.horizontal.3", .iconGray,
                     keywords: "settings config preferences 環境設定") { [self] in open(paths.configFile) },
             command("scripts", "スクリプトのフォルダーを管理", "folder", .iconGreen,
@@ -504,4 +537,19 @@ final class LauncherModel {
     }
 
     static let pasteUnavailable = "コピーしました（自動貼り付けにはアクセシビリティ権限が必要です）"
+
+    /// 直前の予定の削除を元に戻す。戻すものがなければ false。
+    func undoChange() -> Bool {
+        guard case .calendar = screen, let undo = eventUndos.popLast() else { return false }
+        do {
+            try undo.perform()
+            refresh()
+            notify(undo.message, false)
+        } catch {
+            // 控えが他にないので、もう一度試せるように残す
+            eventUndos.append(undo)
+            notify("元に戻せません: \(error.localizedDescription)", true)
+        }
+        return true
+    }
 }
