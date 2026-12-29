@@ -1,7 +1,7 @@
 import Foundation
 
 public struct AppPaths: Sendable {
-    /// config.toml。dotfiles で管理しやすい場所に置く。
+    /// config.toml / scripts。dotfiles で管理しやすい場所に置く。
     public let config: URL
     /// 利用回数など、端末固有のデータ
     public let data: URL
@@ -24,6 +24,7 @@ public struct AppPaths: Sendable {
     }
 
     public var configFile: URL { config.appendingPathComponent("config.toml") }
+    public var scripts: URL { config.appendingPathComponent("scripts", isDirectory: true) }
     public var usageFile: URL { data.appendingPathComponent("usage.json") }
     public var windowFile: URL { data.appendingPathComponent("window.json") }
 }
@@ -124,7 +125,7 @@ public struct Config: Equatable, Sendable, Codable {
         }
     }
 
-    /// コマンドやアプリに付ける別名と、どこからでも効くホットキー
+    /// コマンド・アプリ・スクリプトに付ける別名と、どこからでも効くホットキー
     public struct Shortcut: Equatable, Sendable, Codable {
         public var alias: String?
         public var hotkey: String?
@@ -138,6 +139,7 @@ public struct Config: Equatable, Sendable, Codable {
     public var hotkeys = Hotkeys()
     /// 項目の ID（例: command:reload、app:/Applications/Safari.app）ごとの設定
     public var shortcuts: [String: Shortcut] = [:]
+    public var scriptDirectories = ["~/.config/railgun/scripts"]
 
     public init() {}
 
@@ -145,6 +147,20 @@ public struct Config: Equatable, Sendable, Codable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         hotkeys = try c.decodeIfPresent(Hotkeys.self, forKey: .hotkeys) ?? hotkeys
         shortcuts = try c.decodeIfPresent([String: Shortcut].self, forKey: .shortcuts) ?? shortcuts
+        scriptDirectories = try c.decodeIfPresent([String].self, forKey: .scriptDirectories) ?? scriptDirectories
+    }
+
+    public var scriptDirectoryURLs: [URL] { scriptDirectories.map(Self.directoryURL) }
+
+    public static func directoryURL(_ path: String) -> URL {
+        URL(fileURLWithPath: (path as NSString).expandingTildeInPath, isDirectory: true).standardizedFileURL
+    }
+
+    /// 登録済みのフォルダーは重複させない。
+    public mutating func addScriptDirectory(_ url: URL) {
+        let path = url.standardizedFileURL.path
+        guard !scriptDirectoryURLs.contains(where: { $0.path == path }) else { return }
+        scriptDirectories.append((path as NSString).abbreviatingWithTildeInPath)
     }
 }
 

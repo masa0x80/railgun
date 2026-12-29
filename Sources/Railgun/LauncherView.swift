@@ -15,6 +15,10 @@ struct LauncherView: View {
     var body: some View {
         VStack(spacing: 0) {
             switch model.screen {
+            case .scriptOutput(let script):
+                FormHeader(title: script.title, back: model.pop)
+                Divider()
+                ScriptOutputView(model: model)
             case .shortcutForm(let draft):
                 FormHeader(title: draft.title, back: model.pop)
                 Divider()
@@ -60,6 +64,8 @@ private struct SearchField: View {
 
     private var prompt: String {
         switch model.screen {
+        case .scriptFolders: "フォルダーを検索…"
+        case .confirmation: "確認"
         default: "アプリやコマンドを検索、または計算式を入力…"
         }
     }
@@ -72,6 +78,12 @@ private struct SearchField: View {
                 .font(.system(size: 20))
                 .autocorrectionDisabled()
                 .focused($focus, equals: .query)
+            if let arguments = model.selectedItem?.arguments {
+                ForEach(Array(arguments.enumerated()), id: \.offset) { index, argument in
+                    ArgumentField(model: model, index: index, argument: argument, focus: $focus)
+                }
+                .id(model.selectedItem?.id)
+            }
         }
         .padding(.horizontal, 18)
         .frame(height: 58)
@@ -82,7 +94,62 @@ private struct SearchField: View {
     }
 
     private func applyFocus() {
-        focus = model.focusedField
+        if case .argument(let index) = model.focusedField,
+           let arguments = model.selectedItem?.arguments, arguments.indices.contains(index),
+           arguments[index].type == .dropdown {
+            // 選択肢は文字を受け取らないので、キーは LauncherPanel が直接処理する
+            focus = nil
+        } else {
+            focus = model.focusedField
+        }
+    }
+}
+
+/// 検索欄の右に並ぶ、スクリプトの引数の入力欄。
+private struct ArgumentField: View {
+    let model: LauncherModel
+    let index: Int
+    let argument: ScriptCommand.Argument
+    let focus: FocusState<LauncherModel.Field?>.Binding
+
+    private var isFocused: Bool { model.focusedField == .argument(index) }
+
+    private var value: Binding<String> {
+        Binding(get: { model.argumentValue(at: index) }, set: { model.setArgumentValue($0, at: index) })
+    }
+
+    var body: some View {
+        Group {
+            switch argument.type {
+            case .text:
+                TextField(argument.placeholder, text: value).focused(focus, equals: .argument(index))
+            case .password:
+                SecureField(argument.placeholder, text: value).focused(focus, equals: .argument(index))
+            case .dropdown:
+                Menu {
+                    if argument.isOptional { Button("指定しない") { value.wrappedValue = "" } }
+                    ForEach(argument.choices, id: \.value) { choice in
+                        Button(choice.title) { value.wrappedValue = choice.value }
+                    }
+                } label: {
+                    let title = argument.choices.first { $0.value == value.wrappedValue }?.title
+                    Text(title ?? argument.placeholder)
+                        .foregroundStyle(title == nil ? Color.secondary : Color.primary)
+                }
+                .menuStyle(.borderlessButton)
+            }
+        }
+        .textFieldStyle(.plain)
+        .font(.system(size: 14))
+        .padding(.horizontal, 10)
+        .frame(width: 140, height: 32)
+        .background(.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .strokeBorder(isFocused ? Color.accentColor : .primary.opacity(0.12), lineWidth: isFocused ? 2 : 1)
+        }
+        .help(argument.placeholder + (argument.isOptional ? "（任意）" : "（必須）"))
+        .accessibilityLabel(argument.placeholder)
     }
 }
 
@@ -184,6 +251,14 @@ private struct ItemIconView: View {
                     .overlay { shape.strokeBorder(Color.iconBorder, lineWidth: 0.5) }
             case .file(let path):
                 Image(nsImage: ImageCache.icon(path)).resizable().scaledToFit()
+            case .emoji(let text):
+                Text(text).font(.system(size: 27))
+            case .image(let url):
+                if let image = ImageCache.image(url) {
+                    Image(nsImage: image).resizable().scaledToFit().clipShape(RoundedRectangle(cornerRadius: 5))
+                } else {
+                    Image(systemName: "photo")
+                }
             }
         }
         .frame(width: 39, height: 39)
@@ -193,11 +268,24 @@ private struct ItemIconView: View {
 
 private enum ImageCache {
     private static let icons = NSCache<NSString, NSImage>()
+    private static let images: NSCache<NSURL, NSImage> = {
+        let cache = NSCache<NSURL, NSImage>()
+        cache.countLimit = 50
+        return cache
+    }()
+
     static func icon(_ path: String) -> NSImage {
         if let cached = icons.object(forKey: path as NSString) { return cached }
         let icon = NSWorkspace.shared.icon(forFile: path)
         icons.setObject(icon, forKey: path as NSString)
         return icon
+    }
+
+    static func image(_ url: URL) -> NSImage? {
+        if let cached = images.object(forKey: url as NSURL) { return cached }
+        guard let image = NSImage(contentsOf: url) else { return nil }
+        images.setObject(image, forKey: url as NSURL)
+        return image
     }
 }
 
@@ -321,6 +409,44 @@ struct FormFooter: View {
             .font(.callout)
             .padding(.horizontal, 20)
             .frame(height: 42)
+        }
+    }
+}
+
+private struct ScriptOutputView: View {
+    let model: LauncherModel
+
+    var body: some View {
+        VStack(spacing: 0) {
+            ScrollView {
+                Text(model.scriptOutput)
+                    .font(.system(size: 12, design: .monospaced))
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(16)
+            }
+            .frame(maxHeight: .infinity)
+            Divider()
+            HStack {
+                if let result = model.scriptResult {
+                    Label(
+                        result.succeeded ? "完了" : "失敗（終了コード \(result.exitCode)）",
+                        systemImage: result.succeeded ? "checkmark.circle.fill" : "xmark.circle.fill")
+                        .foregroundStyle(result.succeeded ? Color.green : Color.red)
+                } else {
+                    ProgressView().controlSize(.small)
+                    Text("実行中…（Esc で中止）").foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button(action: model.copyScriptOutput) {
+                    Text("出力をコピー")
+                    KeyCap(text: "⌘C")
+                }
+                .buttonStyle(.plain)
+            }
+            .font(.callout)
+            .padding(.horizontal, 20)
+            .frame(height: 38)
         }
     }
 }

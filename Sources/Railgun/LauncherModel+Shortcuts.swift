@@ -21,11 +21,20 @@ extension LauncherModel {
         case .none:
             item.actions.first?.perform()
         case .screen(let screen):
+            if isWindowVisible(), isShowing(screen) {
+                hide()
+                return
+            }
             recordUsage(id)
             present(screen)
             showWindow()
         case .window:
             present(.root)
+            if !item.arguments.isEmpty {
+                // 引数を入力できるよう、項目を選んだ状態で開く
+                query = item.title
+                selection = items.firstIndex { $0.id == id } ?? 0
+            }
             item.actions.first?.perform()
             showWindow()
         }

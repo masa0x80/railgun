@@ -65,6 +65,121 @@ private func temporaryDirectory() throws -> URL {
     }
 }
 
+@Suite struct ScriptCommandTests {
+    private let source = """
+        #!/bin/bash
+        # あいさつする
+        # [railgun]
+        # title = "Say Hello"
+        # mode = "compact"
+        # packageName = "Demo"
+        # icon = "👋"
+        # needsConfirmation = true
+        # currentDirectoryPath = ".."
+        #
+        # arguments = [
+        #   { placeholder = "Name", percentEncoded = true }, # 名前
+        #   { placeholder = "Lang", optional = true, choices = [{ title = "日本語", value = "ja" }, "en"] },
+        #   { placeholder = "Token", type = "password" },
+        # ]
+
+        # ここは説明
+        echo first
+        printf '\\033[31m%s\\033[0m:%s' "$1" "$2"
+        """
+
+    private func parse(_ source: String) throws -> ScriptCommand? {
+        try ScriptCommand(file: URL(fileURLWithPath: "/tmp/a/hello.sh"), source: source)
+    }
+
+    @Test func parsesMetadata() throws {
+        let command = try #require(try parse(source))
+        #expect(command.title == "Say Hello")
+        #expect(command.mode == .compact)
+        #expect(command.packageName == "Demo")
+        #expect(command.icon == "👋")
+        #expect(command.needsConfirmation)
+        #expect(command.workingDirectory.path == "/tmp")
+        #expect(command.arguments.map(\.type) == [.text, .dropdown, .password])
+        #expect(command.arguments.map(\.isOptional) == [false, true, false])
+        #expect(command.arguments[0].percentEncoded && !command.arguments[1].percentEncoded)
+        #expect(command.arguments[1].choices.map(\.title) == ["日本語", "en"])
+        #expect(command.arguments[1].choices.map(\.value) == ["ja", "en"])
+    }
+
+    @Test func parsesOtherCommentStyles() throws {
+        let command = try parse("// [railgun]\r\n// title = \"T\"\r\n// mode = \"inline\"\r\n// refreshTime = \"5m\"\r\nx")
+        #expect(command?.mode == .inline)
+        #expect(command?.refreshInterval == 300)
+        #expect(ScriptCommand.parseInterval("1s") == 10)
+        #expect(try parse("-- [railgun]\n-- title = 'T'\n-- mode = 'inline'")?.mode == .compact)
+        #expect(try parse("#[railgun]\n#title = 'T'")?.mode == .silent)
+    }
+
+    @Test func rejectsPlainAndBrokenScripts() throws {
+        #expect(try parse("#!/bin/bash\necho hi") == nil)
+        #expect(try parse("echo '[railgun]'") == nil)
+        let error = #expect(throws: TOMLError.self) { try parse("#!/bin/bash\n\n# [railgun]\n# title = T") }
+        #expect(error?.line == 4)
+        for body in ["mode = 'silent'", "title = 'T'\n# mode = 'x'", "title = 'T'\n# refreshTime = '5'",
+                     "title = 'T'\n# arguments = [{}, {}, {}, {}]", "title = 'T'\n# arguments = [{ type = 'dropdown' }]"] {
+            #expect(throws: (any Error).self) { try parse("# [railgun]\n# " + body) }
+        }
+    }
+
+    @Test func scansAndRunsWithoutExecutablePermission() async throws {
+        let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let nested = directory.appendingPathComponent("nested")
+        try FileManager.default.createDirectory(at: nested, withIntermediateDirectories: true)
+        try source.write(to: nested.appendingPathComponent("hello.sh"), atomically: true, encoding: .utf8)
+        try "# [railgun]".write(to: directory.appendingPathComponent("broken.sh"), atomically: true, encoding: .utf8)
+        try "plain".write(to: directory.appendingPathComponent("README.md"), atomically: true, encoding: .utf8)
+
+        let (commands, errors) = ScriptCommand.scan(directories: [directory])
+        #expect(commands.count == 1 && errors.map(\.file.lastPathComponent) == ["broken.sh"])
+        let result = await ScriptExecution(command: try #require(commands.first), arguments: ["a b", "ja", "t"]).run()
+        #expect(result.succeeded)
+        #expect(result.firstLine == "first")
+        #expect(result.lastLine == "a%20b:ja")
+    }
+
+    private func run(_ body: String, timeout: Duration? = nil) async throws -> ScriptExecution.Result {
+        let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appendingPathComponent("s.sh")
+        let text = "#!/bin/bash\n# [railgun]\n# title = \"T\"\n" + body
+        try text.write(to: file, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: file.path)
+        let execution = ScriptExecution(command: try #require(try ScriptCommand(file: file, source: text)), arguments: [])
+        if let timeout {
+            Task {
+                try? await Task.sleep(for: timeout)
+                execution.cancel()
+            }
+        }
+        return await execution.run()
+    }
+
+    @Test func reportsFailure() async throws {
+        let result = try await run("echo oops >&2; exit 3")
+        #expect(result.exitCode == 3)
+        #expect(result.lastLine == "oops")
+    }
+
+    @Test func doesNotWaitForBackgroundChildren() async throws {
+        let start = Date()
+        #expect(try await run("sleep 5 &\necho done").lastLine == "done")
+        #expect(Date().timeIntervalSince(start) < 4)
+    }
+
+    @Test func cancels() async throws {
+        let start = Date()
+        #expect(try await run("exec sleep 5", timeout: .milliseconds(200)).succeeded == false)
+        #expect(Date().timeIntervalSince(start) < 4)
+    }
+}
+
 @Suite struct StorageTests {
     @Test func distinguishesOmittedAndEmptyHotkeys() throws {
         let omitted = try TOMLFile.decode(Config.self, from: "[hotkeys]")
@@ -184,7 +299,7 @@ private func temporaryDirectory() throws -> URL {
         config.shortcuts = ["app:/a \"b\".app": .init(alias: "a\\", hotkey: "cmd+a"), "x": .init(alias: "x")]
         let text = try TOMLFile.text(for: config)
         #expect(try TOMLFile.decode(Config.self, from: text) == config)
-        #expect(text.hasPrefix("[hotkeys]\n"))
+        #expect(text.hasPrefix("scriptDirectories = [\"~/.config/railgun/scripts\"]\n\n[hotkeys]\n"))
         #expect(text.hasSuffix("[shortcuts]\n\"app:/a \\\"b\\\".app\" = { alias = \"a\\\\\", hotkey = \"cmd+a\" }\nx = { alias = \"x\" }\n"))
     }
 
@@ -216,9 +331,11 @@ private func temporaryDirectory() throws -> URL {
             config.shortcuts["b"] = nil
             config.shortcuts["c"] = .init(alias: "c")
             config.hotkeys.launcher = nil
+            config.scriptDirectories = ["~/s"]
         } == """
         # 先頭
         unknown = 1
+        scriptDirectories = ["~/s"]
 
         [shortcuts]
         # 履歴
@@ -244,5 +361,7 @@ private func temporaryDirectory() throws -> URL {
         // まだ何も書いていないファイル
         #expect(try update("# メモ") { config in config.shortcuts["a"] = .init(alias: "a") }
             == "# メモ\n\n[shortcuts]\na = { alias = \"a\" }\n")
+        #expect(try update("[clipboard]\nmaxDays = 3\n") { config in config.scriptDirectories = [] }
+            == "scriptDirectories = []\n\n[clipboard]\nmaxDays = 3\n")
     }
 }

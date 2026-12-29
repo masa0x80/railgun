@@ -86,6 +86,52 @@ import Testing
         #expect(NSScreen.withDock != nil)
     }
 
+    /// 実際のウインドウで、Tab と文字入力が引数の欄に届くか確かめる。
+    @Test func typesIntoArgumentFields() async throws {
+        _ = NSApplication.shared
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("railgun-args-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let model = LauncherModel(paths: AppPaths(config: root.appendingPathComponent("c"), data: root.appendingPathComponent("d")))
+        model.reloadFiles()
+        let script = """
+            # [railgun]
+            # title = "Args"
+            # arguments = [{ placeholder = "Name" }, { placeholder = "Lang", choices = ["a", "b"] }]
+            """
+        model.scripts = [try #require(try ScriptCommand(file: root.appendingPathComponent("args.sh"), source: script))]
+        let panel = LauncherPanel(model: model)
+        defer { panel.orderOut(nil) }
+        panel.show()
+        model.query = "args"
+        try await Task.sleep(for: .milliseconds(300))
+
+        func press(_ keyCode: UInt16) throws {
+            #expect(panel.handle(try #require(NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil,
+                characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: keyCode))))
+        }
+        func wait(until condition: () -> Bool) async throws {
+            for _ in 0..<100 where !condition() { try await Task.sleep(for: .milliseconds(50)) }
+        }
+        func editor() -> NSTextView? { panel.firstResponder as? NSTextView }
+
+        try press(48)
+        try await wait { editor()?.string == "" }
+        try #require(editor()).insertText("世界", replacementRange: NSRange(location: NSNotFound, length: 0))
+        try await wait { model.argumentValue(at: 0) == "世界" }
+        #expect(model.argumentValue(at: 0) == "世界" && model.query == "args")
+
+        try press(48)
+        try await wait { editor() == nil }
+        #expect(model.focusedField == .argument(1) && editor() == nil)
+        try press(125)
+        #expect(model.argumentValue(at: 1) == "b")
+
+        try press(48)
+        try await wait { editor()?.string == "args" }
+        #expect(editor()?.string == "args")
+    }
+
     @Test func panelHandlesKeys() throws {
         _ = NSApplication.shared
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("railgun-keys-\(UUID().uuidString)")

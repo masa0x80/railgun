@@ -24,6 +24,17 @@ import Testing
 
     isolated deinit { try? FileManager.default.removeItem(at: root) }
 
+    private func addScript(_ name: String, _ body: String) async throws {
+        let text = "#!/bin/bash\n# [railgun]\n" + body
+        try text.write(to: model.paths.scripts.appendingPathComponent(name), atomically: true, encoding: .utf8)
+        await model.rescan()
+    }
+
+    private func wait(until condition: () -> Bool) async throws {
+        for _ in 0..<100 where !condition() { try await Task.sleep(for: .milliseconds(50)) }
+        #expect(condition())
+    }
+
     @Test func searchesAppsAndCalculates() {
         model.query = "calculator"
         #expect(model.selectedItem?.title == "計算機")
@@ -57,6 +68,77 @@ import Testing
         model.present()
         #expect(model.query == "c" && model.selection == 1 && model.selectedItem?.id == selected)
     }
+    @Test func runsScripts() async throws {
+        try await addScript("full.sh", """
+            # title = "Full"
+            # mode = "fullOutput"
+            # needsConfirmation = true
+            # arguments = [{ placeholder = "Name" }]
+            echo "hello $1"
+            """)
+        model.query = "full"
+        model.submit()
+        // 必須の引数が空なら、実行せずその欄へ移る
+        #expect(model.focusedField == .argument(0) && messages.isEmpty)
+        model.submit()
+        #expect(messages.last?.isError == true)
+        model.setArgumentValue("world", at: 0)
+        model.submit()
+        #expect(model.items.first?.title == "実行")
+        model.submit()
+        try await wait { model.scriptResult != nil }
+        #expect(model.scriptOutput == "hello world\n")
+
+        try await addScript("silent.sh", "# title = 'Silent'\necho done")
+        model.present(.root)
+        model.query = "silent"
+        model.submit()
+        try await wait { messages.last?.text == "done" }
+
+        try await addScript("inline.sh", "# title = 'Inline'\n# mode = 'inline'\n# refreshTime = '1m'\necho 42")
+        model.present(.root)
+        try await wait { model.items.contains { $0.title == "Inline" && $0.subtitle == "42" } }
+
+        // 書き方の間違いは一度だけ知らせる
+        try await addScript("broken.sh", "# title = Broken")
+        #expect(messages.last?.isError == true && messages.last?.text.contains("broken.sh を読み込めません: 3 行目") == true)
+        let count = messages.count
+        await model.rescan()
+        #expect(messages.count == count && model.scripts.count == 3)
+    }
+
+    @Test func editsArgumentsInline() async throws {
+        try await addScript("args.sh", """
+            # title = "Args"
+            # mode = "fullOutput"
+            # arguments = [
+            #   { placeholder = "Lang", choices = ["a", "b"] },
+            #   { placeholder = "Token", type = "password", optional = true },
+            # ]
+            echo "$1:$2"
+            """)
+        model.query = "args"
+        #expect(model.moveFocus(1) && model.focusedField == .argument(0))
+        #expect(model.argumentValue(at: 0) == "a")
+        #expect(model.moveChoice(1) && model.argumentValue(at: 0) == "b")
+        #expect(model.moveFocus(1) && !model.moveChoice(1))
+        model.setArgumentValue("secret", at: 1)
+
+        // 一覧が更新されても入力中の欄と値を保つ
+        await model.rescan()
+        #expect(model.focusedField == .argument(1))
+        #expect(model.moveFocus(1) && model.focusedField == .query)
+
+        model.submit()
+        try await wait { model.scriptResult != nil }
+        #expect(model.scriptOutput == "b:secret\n")
+        model.pop()
+        model.query = "args"
+        #expect(model.argumentValue(at: 0) == "b" && model.argumentValue(at: 1).isEmpty)
+        model.query = "calc"
+        #expect(!model.moveFocus(1))
+    }
+
     @Test func setsAliasAndHotkey() throws {
         var suspended: [Bool] = []
         model.suspendHotkeys = { suspended.append($0) }
@@ -96,9 +178,64 @@ import Testing
         #expect(model.config.shortcuts.isEmpty)
     }
 
+    @Test func triggersByHotkey() async throws {
+        var isVisible = false
+        model.isWindowVisible = { isVisible }
+        model.showWindow = { isVisible = true }
+        model.hide = { isVisible = false }
+
+        try await addScript("quiet.sh", "# title = 'Quiet'\necho quiet")
+        try await addScript("ask.sh", "# title = 'Ask'\n# arguments = [{ placeholder = 'Name' }]\necho ask")
+        func id(_ title: String) throws -> String {
+            "script:" + (try #require(model.scripts.first { $0.title == title }).id as NSString).abbreviatingWithTildeInPath
+        }
+        model.trigger(id: try id("Quiet"))
+        try await wait { messages.last?.text == "quiet" }
+        #expect(!isVisible)
+
+        model.trigger(id: try id("Ask"))
+        #expect(isVisible && model.selectedItem?.title == "Ask" && model.focusedField == .argument(0))
+
+        model.trigger(id: "app:/missing.app")
+        #expect(messages.last?.isError == true)
+    }
+
+    @Test func managesMultipleScriptFolders() async throws {
+        try await addScript("a.sh", "# title = 'First'\ntrue")
+        let extra = root.appendingPathComponent("extra")
+        try FileManager.default.createDirectory(at: extra, withIntermediateDirectories: true)
+        try "# [railgun]\n# title = 'Second'"
+            .write(to: extra.appendingPathComponent("b.sh"), atomically: true, encoding: .utf8)
+        model.chooseFolders = { [extra] in [extra, extra] }
+
+        model.push(.scriptFolders)
+        #expect(model.performShortcut("n"))
+        try await wait { model.scripts.map(\.title) == ["First", "Second"] }
+        #expect(model.items.map(\.accessory) == ["1 件", "1 件", ""])
+        #expect(try TOMLFile.read(Config.self, from: model.paths.configFile)?.scriptDirectories.count == 2)
+
+        model.selection = 1
+        #expect(model.performShortcut("d"))
+        try await wait { model.scripts.map(\.title) == ["First"] }
+        #expect(FileManager.default.fileExists(atPath: extra.path))
+
+        model.selection = 0
+        try "{broken".write(to: model.paths.configFile, atomically: true, encoding: .utf8)
+        #expect(model.performShortcut("d"))
+        #expect(messages.last?.isError == true)
+        #expect(try String(contentsOf: model.paths.configFile, encoding: .utf8) == "{broken")
+    }
+
     /// 全画面を描画する。RAILGUN_SNAPSHOT_DIR を指定すると PNG を書き出す。
     @Test func rendersEveryScreen() async throws {
         _ = NSApplication.shared
+        try await addScript("a.sh", """
+            # title = "翻訳"
+            # mode = "fullOutput"
+            # icon = "🌐"
+            # arguments = [{ placeholder = "テキスト" }, { placeholder = "言語", choices = ["英語"] }]
+            echo "$1"
+            """)
         let size = LauncherPanel.size
         let window = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: .borderless, backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
@@ -126,5 +263,13 @@ import Testing
         window.appearance = nil
         model.query = "2000*1.08"
         try await capture("calculator")
+        model.present(.root)
+        model.query = "翻訳"
+        model.setArgumentValue("こんにちは", at: 0)
+        #expect(model.moveFocus(1))
+        try await capture("script-arguments")
+        model.submit()
+        try await wait { model.scriptResult != nil }
+        try await capture("script-output")
     }
 }

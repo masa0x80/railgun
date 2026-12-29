@@ -20,6 +20,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         setUpStatusItem()
         model.reloadFiles()
         Task { await model.rescan() }
+
+        // 開いている間だけ、inline スクリプトを更新する
+        let timer = Timer(timeInterval: 10, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.panel.isVisible else { return }
+                self.model.refresh()
+                self.model.refreshInlineScripts()
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
     }
 
     func applicationShouldHandleReopen(_: NSApplication, hasVisibleWindows _: Bool) -> Bool {
@@ -31,6 +41,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func connect() {
         model.hide = { [weak self] in self?.panel.orderOut(nil) }
         model.notify = { [weak self] in self?.hud.show($0, isError: $1) }
+        model.chooseFolders = { [weak self] in self?.chooseFolders() ?? [] }
         model.isWindowVisible = { [weak self] in self?.panel.isVisible ?? false }
         model.showWindow = { [weak self] in self?.showPanel() }
         model.suspendHotkeys = { [weak self] isSuspended in
@@ -39,6 +50,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         model.resetWindowPosition = { [weak self] in self?.panel.resetPosition() }
         model.configDidChange = { [weak self] in self?.apply($0) }
+    }
+
+    /// 選択画面を出している間はランチャーが閉じるので、終わったら開き直す。
+    private func chooseFolders() -> [URL] {
+        let dialog = NSOpenPanel()
+        dialog.canChooseDirectories = true
+        dialog.canChooseFiles = false
+        dialog.canCreateDirectories = true
+        dialog.allowsMultipleSelection = true
+        dialog.prompt = "追加"
+        dialog.message = "スクリプトを置いたフォルダーを選んでください"
+        NSApp.activate()
+        let response = dialog.runModal()
+        panel.show()
+        return response == .OK ? dialog.urls : []
     }
 
     private func apply(_ config: Config) {

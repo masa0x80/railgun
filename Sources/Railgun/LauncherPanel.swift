@@ -115,16 +115,24 @@ final class LauncherPanel: NSPanel {
         guard model.isList else { return false }
 
         switch (event.keyCode, flags.subtracting(.shift)) {
-        case (48, []) where flags.isEmpty: return model.openNextScreen()
+        case (48, []): return model.moveFocus(flags == .shift ? -1 : 1) || (flags.isEmpty && model.openNextScreen())
+        case (126, []) where !model.isShowingActions && model.moveChoice(-1): break
+        case (125, []) where !model.isShowingActions && model.moveChoice(1): break
         case (126, []): model.moveSelection(-1)
         case (125, []): model.moveSelection(1)
         case (36, []), (76, []): model.submit()
+        case (51, []) where isInEmptyArgument: model.focusedField = .query
         case (51, []) where model.query.isEmpty && model.stack.count > 1 && !event.isARepeat: model.pop()
         case (_, .control) where key == "p": model.moveSelection(-1)
         case (_, .control) where key == "n": model.moveSelection(1)
         default: return false
         }
         return true
+    }
+
+    /// 空の引数の欄で Delete を押したら検索欄に戻る。
+    private var isInEmptyArgument: Bool {
+        if case .argument(let index) = model.focusedField { model.argumentValue(at: index).isEmpty } else { false }
     }
 
     private func handleCommand(_ key: Character, keyCode: UInt16) -> Bool {
@@ -139,6 +147,10 @@ final class LauncherPanel: NSPanel {
             }
             if model.performShortcut(key) { return true }
         }
+        if case .scriptOutput = model.screen, key == "c", !hasSelectedText {
+            model.copyScriptOutput()
+            return true
+        }
         // メニューバーを持たないアプリなので、編集のショートカットを自分で配送する
         let selector: Selector? = switch key {
         case "a": #selector(NSText.selectAll(_:))
@@ -151,4 +163,6 @@ final class LauncherPanel: NSPanel {
         guard let selector else { return false }
         return firstResponder?.tryToPerform(selector, with: nil) ?? false
     }
+
+    private var hasSelectedText: Bool { ((firstResponder as? NSTextView)?.selectedRange().length ?? 0) > 0 }
 }

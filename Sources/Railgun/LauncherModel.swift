@@ -7,13 +7,22 @@ import SwiftUI
 @Observable
 final class LauncherModel {
     enum Screen {
-        case root
+        case root, scriptFolders
+        case scriptOutput(ScriptCommand)
         case shortcutForm(ShortcutDraft)
+        case confirmation(Confirmation)
     }
 
-    /// 入力を受け取っている欄
+    struct Confirmation {
+        var message: String
+        var confirmTitle: String
+        var perform: () -> Void
+    }
+
+    /// 入力を受け取っている欄。引数の番号は選択中のスクリプトのもの
     enum Field: Hashable {
         case query
+        case argument(Int)
     }
 
     // MARK: - 画面の状態
@@ -21,25 +30,32 @@ final class LauncherModel {
     private(set) var stack: [Screen] = [.root]
     private(set) var items: [Item] = []
     var query = "" { didSet { if query != oldValue { selection = 0; refresh(keepingSelection: false) } } }
-    var selection = 0
+    var selection = 0 { didSet { resetFocusIfSelectionChanged() } }
     var isShowingActions = false
     var actionSelection = 0
     /// 表示のたびに変わる。検索欄にフォーカスを戻す合図にする
     private(set) var focusToken = 0
 
     var focusedField = Field.query
+    /// 項目の ID → 引数の番号 → 入力値
+    var argumentValues: [String: [Int: String]] = [:]
+    @ObservationIgnored var argumentOwner: String?
 
     /// 設定中のホットキーと、キー入力を待っているか
     var hotkeyDraft: Hotkey?
     var isRecordingHotkey = false
+
+    var scriptOutput = ""
+    var scriptResult: ScriptExecution.Result?
+    var scriptExecution: ScriptExecution?
 
     var screen: Screen { stack.last ?? .root }
     var selectedItem: Item? { items.indices.contains(selection) ? items[selection] : nil }
 
     var isList: Bool {
         switch screen {
-        case .root: true
-        case .shortcutForm: false
+        case .root, .scriptFolders, .confirmation: true
+        case .scriptOutput, .shortcutForm: false
         }
     }
 
@@ -47,10 +63,17 @@ final class LauncherModel {
 
     @ObservationIgnored let paths: AppPaths
     @ObservationIgnored private(set) var config = Config()
+    /// 読み込めなかったスクリプトと、その理由
+    @ObservationIgnored private var scriptProblems: [String] = []
     @ObservationIgnored private var usage: Usage
     @ObservationIgnored var apps: [InstalledApp] = []
     @ObservationIgnored var settingsPanes: [SettingsPane] = []
+    @ObservationIgnored var scripts: [ScriptCommand] = []
+    @ObservationIgnored var inlineResults: [String: (text: String, date: Date)] = [:]
+    @ObservationIgnored var runningInline: Set<String> = []
 
+    /// フォルダーの選択画面を出す。キャンセルなら空を返す
+    @ObservationIgnored var chooseFolders: () async -> [URL] = { [] }
     @ObservationIgnored var hide: () -> Void = {}
     @ObservationIgnored var notify: (_ message: String, _ isError: Bool) -> Void = { _, _ in }
     /// ランチャーを表示する（画面の内容は変えない）
@@ -77,7 +100,9 @@ final class LauncherModel {
                 config = loaded
             } else {
                 config = Config()
+                config.scriptDirectories = [(paths.scripts.path as NSString).abbreviatingWithTildeInPath]
                 try TOMLFile.write(config, to: paths.configFile)
+                try FileManager.default.createDirectory(at: paths.scripts, withIntermediateDirectories: true)
             }
         } catch {
             succeeded = false
@@ -109,10 +134,23 @@ final class LauncherModel {
         return true
     }
 
-    /// アプリとシステム設定の一覧をバックグラウンドで更新する。
+    /// アプリ・システム設定・スクリプトの一覧をバックグラウンドで更新する。
     func rescan() async {
-        (apps, settingsPanes) = await Task.detached { (InstalledApp.scan(), SettingsPane.scan()) }.value
+        let directories = config.scriptDirectoryURLs
+        let (apps, settingsPanes, scripts) = await Task.detached {
+            (InstalledApp.scan(), SettingsPane.scan(), ScriptCommand.scan(directories: directories))
+        }.value
+        self.apps = apps
+        self.settingsPanes = settingsPanes
+        self.scripts = scripts.commands
+        let problems = scripts.errors.map { "\($0.file.lastPathComponent) を読み込めません: \(Self.describe($0.error))" }
+        // 同じ問題を、更新のたびに繰り返し知らせない
+        if let first = problems.first, problems != scriptProblems {
+            notify(problems.count == 1 ? first : "\(first)（ほか \(problems.count - 1) 件）", true)
+        }
+        scriptProblems = problems
         refresh()
+        refreshInlineScripts()
     }
 
     // MARK: - 画面遷移
@@ -120,14 +158,24 @@ final class LauncherModel {
     /// ランチャーを開くときに呼ぶ。画面を指定しなければ、前回閉じたときの画面と入力内容を復元する。
     func present(_ screen: Screen? = nil) {
         focusToken += 1
-        guard let screen else {
+        guard let screen, !isShowing(screen) else {
             isShowingActions = false
             focusedField = .query
+            // 開いてすぐの Enter で、前回の確認をうっかり承認しないようにする
+            if case .confirmation = self.screen { pop() }
             refresh()
             return
         }
+        cancelScript()
         if case .root = screen { stack = [.root] } else { stack = [.root, screen] }
         resetInput()
+    }
+
+    func isShowing(_ screen: Screen) -> Bool {
+        switch (screen, self.screen) {
+        case (.scriptFolders, .scriptFolders): true
+        default: false
+        }
     }
 
     func push(_ screen: Screen) {
@@ -137,6 +185,7 @@ final class LauncherModel {
 
     func pop() {
         guard stack.count > 1 else { return }
+        if case .scriptOutput = screen { cancelScript() }
         stack.removeLast()
         resetInput()
     }
@@ -172,7 +221,7 @@ final class LauncherModel {
         }
     }
 
-    /// 続きの画面がある項目なら進む。アプリは、うっかり起動しないよう対象にしない。
+    /// 続きの画面がある項目なら進む。アプリやスクリプトは、うっかり起動しないよう対象にしない。
     func openNextScreen() -> Bool {
         guard !isShowingActions, focusedField == .query, selectedItem?.opensScreen == true else { return false }
         performAction(at: 0)
@@ -207,18 +256,31 @@ final class LauncherModel {
         let selectedID = keepingSelection ? selectedItem?.id : nil
         items = switch screen {
         case .root: rootItems()
-        case .shortcutForm: []
+        case .scriptFolders: scriptFolderItems()
+        case .confirmation(let confirmation): confirmationItems(confirmation)
+        case .scriptOutput, .shortcutForm: []
         }
         if selection != 0, let index = items.firstIndex(where: { $0.id == selectedID }) {
             selection = index
         } else {
             selection = min(selection, max(0, items.count - 1))
         }
+        resetFocusIfSelectionChanged()
     }
 
     var emptyMessage: String {
         if !query.isEmpty { return "「\(query)」に一致するものはありません" }
         return "項目がありません"
+    }
+
+    func matches(_ query: String, _ texts: [String]) -> Bool {
+        FuzzyMatcher.score(query: query, candidates: texts) != nil
+    }
+
+    /// 長い本文には、あいまい検索ではなく部分一致を使う。
+    func matchesText(_ query: String, _ text: String) -> Bool {
+        let target = FuzzyMatcher.fold(text)
+        return FuzzyMatcher.fold(query).split(separator: " ").allSatisfy { target.contains($0) }
     }
 
     private func rootItems() -> [Item] {
@@ -272,7 +334,7 @@ final class LauncherModel {
 
     /// エイリアスやホットキーを設定できる項目。
     func launchableItems() -> [Item] {
-        (commandItems() + apps.map(appItem) + settingsPanes.map(settingsItem)).map { item in
+        (commandItems() + scripts.map(scriptItem) + apps.map(appItem) + settingsPanes.map(settingsItem)).map { item in
             var item = item
             let shortcut = config.shortcuts[item.id]
             item.alias = shortcut?.alias
@@ -356,12 +418,15 @@ final class LauncherModel {
         return [
             command("config", "設定ファイルを開く", "slider.horizontal.3", .iconGray,
                     keywords: "settings config preferences 環境設定") { [self] in open(paths.configFile) },
-            command("reload", "設定を再読み込み", "arrow.clockwise", .iconGray,
+            command("scripts", "スクリプトのフォルダーを管理", "folder", .iconGreen,
+                    keywords: "script commands folder directory 追加", presentation: .screen(.scriptFolders)) { [self] in push(.scriptFolders) },
+            command("reload", "設定とスクリプトを再読み込み", "arrow.clockwise", .iconGray,
                     keywords: "reload refresh") { [self] in
                 let succeeded = reloadFiles()
+                scriptProblems = []
                 Task {
                     await rescan()
-                    if succeeded { notify("再読み込みしました", false) }
+                    if succeeded, scriptProblems.isEmpty { notify("再読み込みしました", false) }
                 }
                 hide()
             },
@@ -373,6 +438,20 @@ final class LauncherModel {
                     keywords: "reset window position") { [self] in resetWindowPosition() },
             command("quit", "Railgun を終了", "power", .iconGray,
                     keywords: "quit exit") { NSApp.terminate(nil) },
+        ]
+    }
+
+    private func confirmationItems(_ confirmation: Confirmation) -> [Item] {
+        [
+            Item(id: "confirm", title: confirmation.confirmTitle, icon: .symbol("checkmark", .iconAmber),
+                 section: confirmation.message,
+                 actions: [ItemAction(confirmation.confirmTitle) { [self] in
+                     pop()
+                     confirmation.perform()
+                 }]),
+            Item(id: "cancel", title: "キャンセル", icon: .symbol("xmark", .iconGray),
+                 section: confirmation.message,
+                 actions: [ItemAction("キャンセル") { [self] in pop() }]),
         ]
     }
 

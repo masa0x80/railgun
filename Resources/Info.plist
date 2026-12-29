@@ -28,5 +28,7 @@
 	<string>15.4</string>
 	<key>LSUIElement</key>
 	<true/>
+	<key>NSAppleEventsUsageDescription</key>
+	<string>スクリプトコマンドが他のアプリを操作するために使います。</string>
 </dict>
 </plist>

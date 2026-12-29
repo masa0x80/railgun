@@ -20,7 +20,7 @@ make test
 | --- | --- |
 | `↑` `↓` / `⌃P` `⌃N` | 選択 |
 | `⏎` / `⌘⏎` | 1 番目 / 2 番目の操作 |
-| `Tab` | 続きの画面がある項目を開く |
+| `Tab` | 続きの画面がある項目を開く（引数のあるスクリプトでは、次の入力欄に移る） |
 | `⌘K` | 操作の一覧 |
 | `Esc` | 戻る・閉じる |
 
@@ -33,13 +33,51 @@ make test
 - **アプリの起動**: 日本語名と英語名のどちらでも検索できます。よく使うものほど上に出ます。
 - **システム設定**: 「ディスプレイ」「Wi-Fi」「プライバシーとセキュリティ」などの画面を、名前で検索して直接開けます。macOS で優先する言語に入れている、どの言語の名前でも探せます。
 - **電卓**: `1200*1.1`、`200+10%`、`2^10`、`sqrt(2)`、`10%3`（剰余）など。全角のままでも計算できます。
-- **エイリアスとホットキー**: コマンドやアプリを選んで `⌘E` を押すと設定できます。ホットキーは他のアプリを使っているときも効きます。
+- **スクリプト**: シェルスクリプトなどを、引数を入力して実行できます（下記）。
+- **エイリアスとホットキー**: コマンド・アプリ・スクリプトを選んで `⌘E` を押すと設定できます。ホットキーは他のアプリを使っているときも効きます。
+
+### スクリプトの書き方
+
+`~/.config/railgun/scripts` に置きます。「スクリプトのフォルダーを管理」（または `config.toml` の `scriptDirectories`）で、フォルダーをいくつでも追加できます。例は [examples/scripts](examples/scripts) にあります。
+
+言語は問いません。先頭のほうのコメントに、`[railgun]` に続けて TOML で書きます。コメントの記号は `#` `//` `--` `;` `%` のどれかで、空行かスクリプトの本体が来るまでを読み取ります。
+
+```sh
+#!/bin/bash
+
+# [railgun]
+# title = "翻訳"
+# icon = "🌐"
+# arguments = [
+#   { placeholder = "テキスト", percentEncoded = true },
+#   { placeholder = "言語", optional = true, choices = [{ title = "英語", value = "en" }, { title = "日本語", value = "ja" }] },
+# ]
+
+open "https://translate.google.com/?text=$1&tl=${2:-ja}"
+```
+
+| 項目 | 内容 |
+| --- | --- |
+| `title` | 名前（必須） |
+| `mode` | `silent`（既定。閉じて最後の行を知らせる）、`compact`（実行中も知らせる）、`fullOutput`（出力を画面に表示）、`inline`（一覧に最初の行を表示。`refreshTime` が必要） |
+| `packageName` / `description` | 名前の横に出す分類や説明 |
+| `icon` | 絵文字か、スクリプトから見た画像のパス |
+| `arguments` | 引数（3 つまで） |
+| `needsConfirmation` | `true` なら実行前に確認する |
+| `refreshTime` | `inline` を更新する間隔（`"10s"` `"5m"` `"1h"` `"1d"`） |
+| `currentDirectoryPath` | 実行するフォルダー（既定はスクリプトのある場所） |
+
+引数には `placeholder` のほか、`optional`（省略できる）、`percentEncoded`（URL 用に変換する）、`choices`（選択肢。名前と値が同じなら `"en"` とだけ書ける）、`type = "password"`（入力を隠す）を指定できます。
+
+引数のあるスクリプトを選ぶと、検索欄の右に入力欄が出ます。`Tab` で移動し、`⏎` で実行します。選択肢は `↑` `↓` で切り替えます。出力の色は取り除いて表示します。
 
 ## 設定
 
-`~/.config/railgun/config.toml`（初回起動時に作成）。編集後は「設定を再読み込み」を実行します。
+`~/.config/railgun/config.toml`（初回起動時に作成）。編集後は「設定とスクリプトを再読み込み」を実行します。
 
 ```toml
+scriptDirectories = ["~/.config/railgun/scripts", "~/dotfiles/scripts"]
+
 [hotkeys]
 launcher = "option+space"  # "" にすると割り当てない
 
@@ -55,7 +93,7 @@ Railgun の画面から設定を変えたときは、変わった値だけを書
 
 ## 開発
 
-- `Sources/RailgunCore`: 電卓・検索などのロジック
+- `Sources/RailgunCore`: 電卓・検索・スクリプトなどのロジック
 - `Sources/Railgun`: 画面と OS との連携
 
 `RAILGUN_HOME=/path/to/dir` を指定すると、設定とデータの保存先を切り替えて起動できます。`RAILGUN_SNAPSHOT_DIR=/path/to/dir make test` で各画面の PNG を書き出します。
