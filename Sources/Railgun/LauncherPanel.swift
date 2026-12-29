@@ -74,6 +74,7 @@ final class LauncherPanel: NSPanel {
     }
 
     override func orderOut(_ sender: Any?) {
+        model.stopRecordingHotkey()
         if isVisible, let placedOrigin, placedOrigin != frame.origin, let area = screen?.visibleFrame {
             let base = Self.defaultOrigin(in: area)
             offset = Offset(x: frame.origin.x - base.x, y: frame.origin.y - base.y)
@@ -91,6 +92,15 @@ final class LauncherPanel: NSPanel {
     // MARK: - キー操作
 
     func handle(_ event: NSEvent) -> Bool {
+        if model.isRecordingHotkey {
+            let modifiers: [(NSEvent.ModifierFlags, UInt32)] = [
+                (.command, 0x0100), (.shift, 0x0200), (.option, 0x0800), (.control, 0x1000),
+            ]
+            model.recordHotkey(
+                keyCode: UInt32(event.keyCode),
+                modifiers: modifiers.reduce(0) { event.modifierFlags.contains($1.0) ? $0 | $1.1 : $0 })
+            return true
+        }
         // 日本語入力の変換中は、Enter・矢印・Esc を IME に任せる
         if let editor = firstResponder as? NSTextView, editor.hasMarkedText() { return false }
 

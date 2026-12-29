@@ -124,13 +124,27 @@ public struct Config: Equatable, Sendable, Codable {
         }
     }
 
+    /// コマンドやアプリに付ける別名と、どこからでも効くホットキー
+    public struct Shortcut: Equatable, Sendable, Codable {
+        public var alias: String?
+        public var hotkey: String?
+
+        public init(alias: String? = nil, hotkey: String? = nil) {
+            self.alias = alias
+            self.hotkey = hotkey
+        }
+    }
+
     public var hotkeys = Hotkeys()
+    /// 項目の ID（例: command:reload、app:/Applications/Safari.app）ごとの設定
+    public var shortcuts: [String: Shortcut] = [:]
 
     public init() {}
 
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         hotkeys = try c.decodeIfPresent(Hotkeys.self, forKey: .hotkeys) ?? hotkeys
+        shortcuts = try c.decodeIfPresent([String: Shortcut].self, forKey: .shortcuts) ?? shortcuts
     }
 }
 

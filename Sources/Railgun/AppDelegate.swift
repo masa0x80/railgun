@@ -31,6 +31,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func connect() {
         model.hide = { [weak self] in self?.panel.orderOut(nil) }
         model.notify = { [weak self] in self?.hud.show($0, isError: $1) }
+        model.isWindowVisible = { [weak self] in self?.panel.isVisible ?? false }
+        model.showWindow = { [weak self] in self?.showPanel() }
+        model.suspendHotkeys = { [weak self] isSuspended in
+            guard let self else { return }
+            if isSuspended { self.hotkeys.unregisterAll() } else { self.registerHotkeys(self.model.config) }
+        }
         model.resetWindowPosition = { [weak self] in self?.panel.resetPosition() }
         model.configDidChange = { [weak self] in self?.apply($0) }
     }
@@ -41,7 +47,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func registerHotkeys(_ config: Config) {
         hotkeys.unregisterAll()
-        let assignments: [(String?, () -> Void)] = [(config.hotkeys.launcher, { [weak self] in self?.toggle() })]
+        var assignments: [(String?, () -> Void)] = [(config.hotkeys.launcher, { [weak self] in self?.toggle() })]
+        for (id, shortcut) in config.shortcuts {
+            assignments.append((shortcut.hotkey, { [weak self] in self?.model.trigger(id: id) }))
+        }
         for case (let text?, let handler) in assignments {
             guard let hotkey = Hotkey(text), hotkeys.register(hotkey, handler: handler) else {
                 hud.show("ショートカット「\(text)」を登録できません", isError: true)

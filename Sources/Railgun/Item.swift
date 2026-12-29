@@ -12,6 +12,8 @@ struct Item: Identifiable {
     var accessory = ""
     var icon: ItemIcon
     var section = ""
+    var alias: String?
+    var hotkey: Hotkey?
     /// ホットキーから実行するとき、ランチャーをどう扱うか
     var presentation = Presentation.none
     /// 先頭の操作で続きの画面に進む項目。Tab でも進める

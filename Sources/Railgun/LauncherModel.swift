@@ -8,6 +8,7 @@ import SwiftUI
 final class LauncherModel {
     enum Screen {
         case root
+        case shortcutForm(ShortcutDraft)
     }
 
     /// 入力を受け取っている欄
@@ -28,12 +29,17 @@ final class LauncherModel {
 
     var focusedField = Field.query
 
+    /// 設定中のホットキーと、キー入力を待っているか
+    var hotkeyDraft: Hotkey?
+    var isRecordingHotkey = false
+
     var screen: Screen { stack.last ?? .root }
     var selectedItem: Item? { items.indices.contains(selection) ? items[selection] : nil }
 
     var isList: Bool {
         switch screen {
         case .root: true
+        case .shortcutForm: false
         }
     }
 
@@ -47,6 +53,11 @@ final class LauncherModel {
 
     @ObservationIgnored var hide: () -> Void = {}
     @ObservationIgnored var notify: (_ message: String, _ isError: Bool) -> Void = { _, _ in }
+    /// ランチャーを表示する（画面の内容は変えない）
+    @ObservationIgnored var showWindow: () -> Void = {}
+    @ObservationIgnored var isWindowVisible: () -> Bool = { false }
+    /// 記録中は、登録済みのホットキーが反応しないようにする
+    @ObservationIgnored var suspendHotkeys: (Bool) -> Void = { _ in }
     @ObservationIgnored var resetWindowPosition: () -> Void = {}
     @ObservationIgnored var configDidChange: (Config) -> Void = { _ in }
 
@@ -84,6 +95,20 @@ final class LauncherModel {
         return error.localizedDescription
     }
 
+    /// ファイルを直接編集した内容を失わないよう、読み直してから変更する。壊れていれば書き込まない。
+    @discardableResult
+    func updateConfig(_ change: (inout Config) -> Void) -> Bool {
+        do {
+            try TOMLFile.update(paths.configFile, fallback: config, change)
+        } catch {
+            notify("config.toml を更新できません: \(Self.describe(error))", true)
+            return false
+        }
+        reloadFiles()
+        Task { await rescan() }
+        return true
+    }
+
     /// アプリとシステム設定の一覧をバックグラウンドで更新する。
     func rescan() async {
         (apps, settingsPanes) = await Task.detached { (InstalledApp.scan(), SettingsPane.scan()) }.value
@@ -117,6 +142,7 @@ final class LauncherModel {
     }
 
     private func resetInput() {
+        stopRecordingHotkey()
         isShowingActions = false
         focusedField = .query
         query = ""
@@ -181,6 +207,7 @@ final class LauncherModel {
         let selectedID = keepingSelection ? selectedItem?.id : nil
         items = switch screen {
         case .root: rootItems()
+        case .shortcutForm: []
         }
         if selection != 0, let index = items.firstIndex(where: { $0.id == selectedID }) {
             selection = index
@@ -223,7 +250,12 @@ final class LauncherModel {
             }
         }
         for item in launchableItems() {
-            add(item, [item.title, item.keywords])
+            if let alias = item.alias, FuzzyMatcher.fold(alias) == FuzzyMatcher.fold(query) {
+                // エイリアスの完全一致は、使用回数にかかわらず先頭に出す
+                scored.append((item, 10000))
+            } else {
+                add(item, [item.title, item.keywords, item.alias ?? ""])
+            }
         }
         let sorted = scored.sorted {
             $0.score != $1.score
@@ -238,9 +270,17 @@ final class LauncherModel {
         return results
     }
 
-    /// 検索の対象になる項目。
+    /// エイリアスやホットキーを設定できる項目。
     func launchableItems() -> [Item] {
-        commandItems() + apps.map(appItem) + settingsPanes.map(settingsItem)
+        (commandItems() + apps.map(appItem) + settingsPanes.map(settingsItem)).map { item in
+            var item = item
+            let shortcut = config.shortcuts[item.id]
+            item.alias = shortcut?.alias
+            item.hotkey = shortcut?.hotkey.flatMap { Hotkey($0) }
+            let (id, title) = (item.id, item.title)
+            item.actions.append(ItemAction("エイリアスとホットキーを設定", key: "e") { [self] in editShortcut(id: id, title: title) })
+            return item
+        }
     }
 
     func recordUsage(_ id: String) {
@@ -324,6 +364,10 @@ final class LauncherModel {
                     if succeeded { notify("再読み込みしました", false) }
                 }
                 hide()
+            },
+            command("launcher-hotkey", "Railgun を開くホットキーを変更", "command", .iconGray,
+                    keywords: "launcher hotkey shortcut", presentation: .window) { [self] in
+                editShortcut(id: ShortcutDraft.launcherID, title: "Railgun を開く")
             },
             command("reset-position", "ウインドウの位置を元に戻す", "macwindow", .iconGray,
                     keywords: "reset window position") { [self] in resetWindowPosition() },

@@ -66,6 +66,14 @@ private func temporaryDirectory() throws -> URL {
 }
 
 @Suite struct StorageTests {
+    @Test func distinguishesOmittedAndEmptyHotkeys() throws {
+        let omitted = try TOMLFile.decode(Config.self, from: "[hotkeys]")
+        #expect(omitted.hotkeys.launcher == "option+space")
+        let disabled = try TOMLFile.decode(Config.self, from: "hotkeys.launcher = ''")
+        #expect(disabled.hotkeys.launcher == nil)
+        #expect(try TOMLFile.decode(Config.self, from: TOMLFile.text(for: disabled)) == disabled)
+    }
+
     @Test func writesThroughSymlinks() throws {
         let directory = try temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -169,5 +177,72 @@ private func temporaryDirectory() throws -> URL {
     func reportsErrorLine(text: String, line: Int) {
         let error = #expect(throws: TOMLError.self) { try TOMLDocument(text) }
         #expect(error?.line == line)
+    }
+
+    @Test func writesReadableConfig() throws {
+        var config = Config()
+        config.shortcuts = ["app:/a \"b\".app": .init(alias: "a\\", hotkey: "cmd+a"), "x": .init(alias: "x")]
+        let text = try TOMLFile.text(for: config)
+        #expect(try TOMLFile.decode(Config.self, from: text) == config)
+        #expect(text.hasPrefix("[hotkeys]\n"))
+        #expect(text.hasSuffix("[shortcuts]\n\"app:/a \\\"b\\\".app\" = { alias = \"a\\\\\", hotkey = \"cmd+a\" }\nx = { alias = \"x\" }\n"))
+    }
+
+    private func update(_ text: String, _ change: (inout Config) -> Void) throws -> String {
+        let old = try TOMLFile.decode(Config.self, from: text)
+        var new = old
+        change(&new)
+        let updated = try TOMLFile.updated(text, from: old, to: new)
+        #expect(try TOMLFile.decode(Config.self, from: updated) == new)
+        return updated
+    }
+
+    @Test func updatesOnlyChangedValues() throws {
+        let text = """
+        # 先頭
+        unknown = 1
+
+        [shortcuts]
+        # 履歴
+        "command:clipboard" = { alias = "cb" } # よく使う
+        b = { alias = "b" }
+
+        # ランチャー
+        [hotkeys]
+        launcher = 'cmd+space' # 起動
+        """
+        #expect(try update(text) { config in
+            config.shortcuts["command:clipboard"]?.hotkey = "cmd+v"
+            config.shortcuts["b"] = nil
+            config.shortcuts["c"] = .init(alias: "c")
+            config.hotkeys.launcher = nil
+        } == """
+        # 先頭
+        unknown = 1
+
+        [shortcuts]
+        # 履歴
+        "command:clipboard" = { alias = "cb", hotkey = "cmd+v" } # よく使う
+        c = { alias = "c" }
+
+        # ランチャー
+        [hotkeys]
+        launcher = "" # 起動
+        """)
+    }
+
+    @Test func updatesOtherStyles() throws {
+        // 見出しで書いた項目
+        #expect(try update("[shortcuts.a]\nalias = \"a\" # x\n\n[shortcuts.b]\nalias = \"b\"") { config in
+            config.shortcuts["a"]?.hotkey = "cmd+a"
+            config.shortcuts["b"] = nil
+        } == "[shortcuts.a]\nalias = \"a\" # x\nhotkey = \"cmd+a\"\n\n")
+        // ドットでつないだ項目
+        #expect(try update("shortcuts.a.alias = \"a\" # x\n[clipboard]\nmaxDays = 3") { config in
+            config.shortcuts["b"] = .init(alias: "b")
+        } == "shortcuts.a.alias = \"a\" # x\nshortcuts.b = { alias = \"b\" }\n[clipboard]\nmaxDays = 3")
+        // まだ何も書いていないファイル
+        #expect(try update("# メモ") { config in config.shortcuts["a"] = .init(alias: "a") }
+            == "# メモ\n\n[shortcuts]\na = { alias = \"a\" }\n")
     }
 }

@@ -15,6 +15,10 @@ struct LauncherView: View {
     var body: some View {
         VStack(spacing: 0) {
             switch model.screen {
+            case .shortcutForm(let draft):
+                FormHeader(title: draft.title, back: model.pop)
+                Divider()
+                ShortcutFormView(model: model, draft: draft)
             default:
                 SearchField(model: model)
                 Divider()
@@ -146,7 +150,9 @@ private struct ItemRow: View {
             ItemIconView(icon: item.icon)
             Text(item.title).lineLimit(1).layoutPriority(1)
             Text(item.subtitle).foregroundStyle(.secondary).lineLimit(1)
+            if let alias = item.alias { KeyCap(text: alias) }
             Spacer(minLength: 8)
+            if let hotkey = item.hotkey { KeyCap(text: hotkey.symbol) }
             Text(item.accessory).font(.caption).foregroundStyle(.secondary).lineLimit(1).fixedSize()
         }
         .padding(.horizontal, 10)
@@ -273,5 +279,95 @@ private struct ActionsView: View {
         .shadow(radius: 12, y: 4)
         .padding(.trailing, 10)
         .padding(.bottom, 50)
+    }
+}
+
+// MARK: - フォーム
+
+private struct FormHeader: View {
+    let title: String
+    let back: () -> Void
+
+    var body: some View {
+        HStack(spacing: 12) {
+            BackButton(action: back)
+            Text(title).font(.title3.weight(.semibold)).lineLimit(1)
+            Spacer()
+        }
+        .padding(.horizontal, 18)
+        .frame(height: 58)
+    }
+}
+
+/// 一覧の Footer と同じ見た目で、保存だけを置く。
+struct FormFooter: View {
+    var hint = ""
+    let save: () -> Void
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Divider()
+            HStack(spacing: 8) {
+                Text(hint).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                Spacer()
+                Button(action: save) {
+                    Text("保存")
+                    KeyCap(text: "⌘⏎")
+                }
+                .buttonStyle(.plain)
+                .keyboardShortcut(.return, modifiers: .command)
+                .accessibilityLabel("保存")
+            }
+            .font(.callout)
+            .padding(.horizontal, 20)
+            .frame(height: 42)
+        }
+    }
+}
+
+private struct ShortcutFormView: View {
+    let model: LauncherModel
+    @State var draft: LauncherModel.ShortcutDraft
+    @FocusState private var isAliasFocused: Bool
+
+    private var hotkeyLabel: String {
+        if model.isRecordingHotkey { return "キーを押してください…（Esc で取り消し）" }
+        return model.hotkeyDraft?.symbol ?? "クリックして記録"
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 18) {
+                if draft.id != LauncherModel.ShortcutDraft.launcherID {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("エイリアス").foregroundStyle(.secondary)
+                        TextField("例: cb", text: $draft.alias)
+                            .textFieldStyle(.roundedBorder)
+                            .focused($isAliasFocused)
+                            .onSubmit { model.saveShortcut(draft) }
+                        Text("検索欄に入力すると、この項目が先頭に出ます").font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("ホットキー").foregroundStyle(.secondary)
+                    HStack {
+                        Button {
+                            model.isRecordingHotkey ? model.stopRecordingHotkey() : model.startRecordingHotkey()
+                        } label: {
+                            Text(hotkeyLabel).frame(width: 280)
+                        }
+                        if model.hotkeyDraft != nil, !model.isRecordingHotkey {
+                            Button("消去", action: model.clearHotkey)
+                        }
+                    }
+                    Text("どのアプリを使っているときでも効きます").font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+            }
+            .controlSize(.large)
+            .padding(20)
+            FormFooter { model.saveShortcut(draft) }
+        }
+        .onAppear { isAliasFocused = true }
     }
 }

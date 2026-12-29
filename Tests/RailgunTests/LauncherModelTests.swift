@@ -40,7 +40,7 @@ import Testing
             #expect(model.selectedItem?.id == "settings:com.apple.Displays-Settings.extension")
         }
         #expect(model.selectedItem?.accessory == "システム設定")
-        #expect(model.selectedItem?.actions.map(\.title) == ["開く"])
+        #expect(model.selectedItem?.actions.map(\.title) == ["開く", "エイリアスとホットキーを設定"])
     }
 
     @Test func escapeGoesBackStepByStep() {
@@ -57,6 +57,45 @@ import Testing
         model.present()
         #expect(model.query == "c" && model.selection == 1 && model.selectedItem?.id == selected)
     }
+    @Test func setsAliasAndHotkey() throws {
+        var suspended: [Bool] = []
+        model.suspendHotkeys = { suspended.append($0) }
+        model.query = "calculator"
+        #expect(model.performShortcut("e"))
+        guard case .shortcutForm(var draft) = model.screen else { Issue.record("設定画面でない"); return }
+        draft.alias = " zz "
+        model.startRecordingHotkey()
+        model.recordHotkey(keyCode: 8, modifiers: 0)
+        #expect(model.isRecordingHotkey && messages.last?.isError == true)
+        model.recordHotkey(keyCode: 8, modifiers: 0x0900)
+        #expect(!model.isRecordingHotkey && suspended == [true, false])
+        model.saveShortcut(draft)
+        let id = "app:/System/Applications/Calculator.app"
+        #expect(try TOMLFile.read(Config.self, from: model.paths.configFile)?.shortcuts
+            == [id: .init(alias: "zz", hotkey: "option+cmd+c")])
+        model.query = "ZZ"
+        #expect(model.selectedItem?.id == id && model.selectedItem?.hotkey?.symbol == "⌥⌘C")
+
+        // 他の項目やランチャーとの重複は保存しない
+        model.query = "calendar.app"
+        model.query = "カレンダー"
+        let other = try #require(model.items.first { $0.id.hasPrefix("app:") })
+        #expect(other.title == "カレンダー")
+        model.selection = try #require(model.items.firstIndex { $0.id == other.id })
+        #expect(model.performShortcut("e"))
+        model.saveShortcut(.init(id: other.id, title: "", alias: "zz"))
+        #expect(messages.last?.text.contains("計算機") == true)
+        model.recordHotkey(keyCode: 49, modifiers: 0x0800)
+        model.saveShortcut(.init(id: other.id, title: "", alias: ""))
+        #expect(messages.last?.text.contains("Railgun を開く") == true)
+        #expect(model.config.shortcuts.count == 1)
+
+        // 両方を空にすると設定ごと消える
+        model.clearHotkey()
+        model.saveShortcut(.init(id: id, title: "", alias: ""))
+        #expect(model.config.shortcuts.isEmpty)
+    }
+
     /// 全画面を描画する。RAILGUN_SNAPSHOT_DIR を指定すると PNG を書き出す。
     @Test func rendersEveryScreen() async throws {
         _ = NSApplication.shared
