@@ -1,7 +1,7 @@
 import Foundation
 
 public struct AppPaths: Sendable {
-    /// config.toml / scripts。dotfiles で管理しやすい場所に置く。
+    /// config.toml / snippets.toml / scripts。dotfiles で管理しやすい場所に置く。
     public let config: URL
     /// クリップボード履歴や利用回数など、端末固有のデータ
     public let data: URL
@@ -24,6 +24,7 @@ public struct AppPaths: Sendable {
     }
 
     public var configFile: URL { config.appendingPathComponent("config.toml") }
+    public var snippetsFile: URL { config.appendingPathComponent("snippets.toml") }
     public var scripts: URL { config.appendingPathComponent("scripts", isDirectory: true) }
     public var usageFile: URL { data.appendingPathComponent("usage.json") }
     public var windowFile: URL { data.appendingPathComponent("window.json") }
@@ -166,6 +167,8 @@ public struct Config: Equatable, Sendable, Codable {
     public var shortcuts: [String: Shortcut] = [:]
     public var scriptDirectories = ["~/.config/railgun/scripts"]
     public var clipboard = Clipboard()
+    /// キーワードを入力したときに自動で展開するか
+    public var snippetExpansion = true
 
     public init() {}
 
@@ -175,6 +178,7 @@ public struct Config: Equatable, Sendable, Codable {
         shortcuts = try c.decodeIfPresent([String: Shortcut].self, forKey: .shortcuts) ?? shortcuts
         scriptDirectories = try c.decodeIfPresent([String].self, forKey: .scriptDirectories) ?? scriptDirectories
         clipboard = try c.decodeIfPresent(Clipboard.self, forKey: .clipboard) ?? clipboard
+        snippetExpansion = try c.decodeIfPresent(Bool.self, forKey: .snippetExpansion) ?? snippetExpansion
     }
 
     public var scriptDirectoryURLs: [URL] { scriptDirectories.map(Self.directoryURL) }

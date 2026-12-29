@@ -33,6 +33,9 @@ extension LauncherModel {
             detail.text = String(text.prefix(20000))
             detail.isMonospaced = true
             detail.metadata.append(("文字数", text.count.formatted()))
+            extra.append(ItemAction("スニペットとして保存", key: "s") { [self] in
+                push(.snippetForm(.init(snippet: Snippet(name: "", text: text), isNew: true)))
+            })
         case .image(let fileName):
             title = "画像"
             icon = .image(clipboard.imageURL(fileName: fileName))

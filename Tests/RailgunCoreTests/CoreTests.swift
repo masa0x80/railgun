@@ -180,6 +180,103 @@ private func temporaryDirectory() throws -> URL {
     }
 }
 
+@Suite struct SnippetTests {
+    private let renderer = SnippetRenderer(
+        clipboard: "{date}", now: Date(timeIntervalSince1970: 0),
+        locale: Locale(identifier: "en_US_POSIX"), timeZone: .gmt)
+
+    @Test func rendersPlaceholders() {
+        #expect(renderer.render(#"{date format="yyyy-MM-dd"}"#).text == "1970-01-01")
+        #expect(renderer.render(#"{date offset="+1d +2h" format="yyyy-MM-dd HH"}"#).text == "1970-01-02 02")
+        #expect(renderer.render("{day} {unknown} {").text == "Thursday {unknown} {")
+        #expect(renderer.render("<{clipboard}>").text == "<{date}>")
+    }
+
+    @Test func tracksCursor() {
+        #expect(renderer.render("ab{cursor}cd👨‍👩‍👧") == .init(text: "abcd👨‍👩‍👧", cursorOffsetFromEnd: 3))
+        #expect(renderer.render("abc").cursorOffsetFromEnd == 0)
+    }
+
+    @Test func readsAndWritesFile() throws {
+        let texts = ["a@example.com", "1 \"行\" 目\n\n  3 行目\n", "\\d \"\"\"\"\n\"", "\n先頭", "a\r\nb", "\"\"\"", "末尾\\\n\t"]
+        for keyword in [nil, ";k"] {
+            let snippets = texts.enumerated().map { Snippet(name: "n \($0)", text: $1, keyword: keyword) }
+            let decoded = try SnippetFile.decode(SnippetFile.text(for: snippets))
+            #expect(decoded.inheritingIDs(from: snippets) == snippets)
+        }
+        let text = """
+        plain = "a"
+        "複数 行" = { keyword = ";k", text = \"""
+        1 "行" 目
+        2\""" }
+
+        """
+        let snippets = try SnippetFile.decode(text)
+        #expect(snippets.map(\.name) == ["plain", "複数 行"] && snippets.map(\.keyword) == [nil, ";k"])
+        #expect(snippets.map(\.text) == ["a", "1 \"行\" 目\n2"] && SnippetFile.text(for: snippets) == text)
+        #expect(try SnippetFile.decode("z = 'a'\n[b]\ntext = 'b'\n[a]\ntext = 'c'").map(\.name) == ["z", "b", "a"])
+        #expect(try SnippetFile.decode("").isEmpty)
+        for broken in ["a = 'a'\nb = 1", "a = 'a'\nb = { keyword = 'k' }", "a = 'a'\nb = { keyword = 1, text = 'b' }"] {
+            #expect(#expect(throws: TOMLError.self) { try SnippetFile.decode(broken) }?.line == 2)
+        }
+    }
+
+    @Test func updatesOnlyChangedSnippets() throws {
+        let text = """
+        # 先頭
+        a = "1" # 1 つ目
+
+        # 2 つ目
+        "b 2" = \"""
+        x
+        y\"""
+        c = { text = '3', keyword = 'k' } # 本文
+        """
+        func update(_ text: String, _ change: (inout [Snippet]) -> Void) throws -> String {
+            let old = try SnippetFile.decode(text)
+            var new = old
+            change(&new)
+            let updated = try SnippetFile.updated(text, from: old, to: new)
+            #expect(try SnippetFile.decode(updated).inheritingIDs(from: new) == new)
+            return updated
+        }
+        #expect(try update(text) { $0[0].name = "a.b"; $0[0].text = "\n4" }
+            == text.replacing("a = \"1\"", with: "\"a.b\" = \"\"\"\n\n4\"\"\""))
+        #expect(try update(text) { $0[1].keyword = "k2" }
+            == text.replacing("= \"\"\"\nx\ny\"\"\"", with: "= { keyword = \"k2\", text = \"\"\"\nx\ny\"\"\" }"))
+        #expect(try update(text) { $0[2].keyword = nil } == text.replacing("{ text = '3', keyword = 'k' }", with: "\"3\""))
+        #expect(try update(text) { $0.remove(at: 1) } == text.replacing("\"b 2\" = \"\"\"\nx\ny\"\"\"\n", with: ""))
+        #expect(try update(text) { $0.append(.init(name: "d", text: "4")) } == text + "\nd = \"4\"\n")
+        #expect(try update("") { $0 = [.init(name: "d", text: "4")] } == "d = \"4\"\n")
+        #expect(try update("# メモ\n") { $0 = [.init(name: "d", text: "4")] } == "# メモ\n\nd = \"4\"\n")
+        #expect(try update("[a]\nkeyword = 'k'\ntext = '1' # x\n") { $0[0].name = "b"; $0[0].keyword = "k2" }
+            == "[b]\nkeyword = \"k2\"\ntext = '1' # x\n")
+        #expect(try update("[a]\ntext = '1'\n") { $0[0].keyword = "k" } == "a = { keyword = \"k\", text = \"1\" }\n")
+        _ = try update(text) { $0 = [] }
+        _ = try update(text) { ($0[0].name, $0[2].name) = ($0[2].name, $0[0].name) }
+        #expect(throws: TOMLError.self) { try update(text) { $0[1].name = "a" } }
+    }
+
+    @Test func tracksKeywords() {
+        let snippets = [Snippet(name: "a", text: "", keyword: ";ad"), Snippet(name: "b", text: "", keyword: "sig")]
+        func type(_ text: String) -> String? {
+            var tracker = KeywordTracker()
+            return text.compactMap { character -> Snippet? in
+                if character == "⌫" {
+                    tracker.deleteBackward()
+                    return nil
+                }
+                return tracker.type(String(character), snippets: snippets)
+            }.first?.name
+        }
+        #expect(type("hello;ad") == "a")
+        #expect(type(";ax⌫d") == "a")
+        #expect(type("sig") == "b")
+        #expect(type("my sig") == "b")
+        #expect(type("design") == nil)
+    }
+}
+
 @Suite struct StorageTests {
     @Test func clipboardHistoryDeduplicatesPrunesAndPersists() throws {
         let directory = try temporaryDirectory()
@@ -362,7 +459,7 @@ private func temporaryDirectory() throws -> URL {
         config.shortcuts = ["app:/a \"b\".app": .init(alias: "a\\", hotkey: "cmd+a"), "x": .init(alias: "x")]
         let text = try TOMLFile.text(for: config)
         #expect(try TOMLFile.decode(Config.self, from: text) == config)
-        #expect(text.hasPrefix("scriptDirectories = [\"~/.config/railgun/scripts\"]\n\n[clipboard]\n"))
+        #expect(text.hasPrefix("scriptDirectories = [\"~/.config/railgun/scripts\"]\nsnippetExpansion = true\n\n[clipboard]\n"))
         #expect(text.hasSuffix("[shortcuts]\n\"app:/a \\\"b\\\".app\" = { alias = \"a\\\\\", hotkey = \"cmd+a\" }\nx = { alias = \"x\" }\n"))
     }
 

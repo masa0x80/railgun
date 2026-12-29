@@ -7,6 +7,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let hud = HUD()
     private let paster = Paster()
     private let hotkeys = HotkeyCenter()
+    private let expander = SnippetExpander()
     private lazy var monitor = ClipboardMonitor(history: model.clipboard)
     private lazy var panel = LauncherPanel(model: model)
     private var statusItem: NSStatusItem?
@@ -57,10 +58,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             paster.pasteCurrent()
             return true
         }
+        model.pasteSnippet = { [paster] output in
+            guard Self.ensureTrusted() else { return false }
+            paster.pasteTemporarily(output)
+            return true
+        }
         model.configDidChange = { [weak self] in self?.apply($0) }
         monitor.onChange = { [weak self] in
             guard let self, self.panel.isVisible else { return }
             self.model.refresh()
+        }
+        paster.onPasteboardWrite = { [weak self] in self?.monitor.ignoreCurrentContents() }
+        expander.snippets = { [weak self] in self?.model.snippets ?? [] }
+        expander.isPaused = { [weak self] in self?.panel.isKeyWindow ?? true }
+        expander.onExpand = { [weak self] snippet in
+            guard let self else { return }
+            self.paster.pasteTemporarily(
+                self.model.render(snippet), deleting: snippet.keyword?.count ?? 0, delay: .milliseconds(50))
         }
     }
 
@@ -88,6 +102,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func apply(_ config: Config) {
         monitor.excludedBundleIDs = Set(config.clipboard.excludedBundleIDs)
         config.clipboard.enabled ? monitor.start() : monitor.stop()
+        expander.isEnabled = config.snippetExpansion
         registerHotkeys(config)
     }
 

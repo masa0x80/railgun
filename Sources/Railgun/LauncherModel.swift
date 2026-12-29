@@ -7,8 +7,9 @@ import SwiftUI
 @Observable
 final class LauncherModel {
     enum Screen {
-        case root, clipboard, scriptFolders
+        case root, clipboard, snippets, scriptFolders
         case scriptOutput(ScriptCommand)
+        case snippetForm(SnippetDraft)
         case shortcutForm(ShortcutDraft)
         case confirmation(Confirmation)
     }
@@ -54,8 +55,8 @@ final class LauncherModel {
 
     var isList: Bool {
         switch screen {
-        case .root, .clipboard, .scriptFolders, .confirmation: true
-        case .scriptOutput, .shortcutForm: false
+        case .root, .clipboard, .snippets, .scriptFolders, .confirmation: true
+        case .scriptOutput, .snippetForm, .shortcutForm: false
         }
     }
 
@@ -63,6 +64,7 @@ final class LauncherModel {
 
     @ObservationIgnored let paths: AppPaths
     @ObservationIgnored private(set) var config = Config()
+    @ObservationIgnored var snippets: [Snippet] = []
     /// 読み込めなかったスクリプトと、その理由
     @ObservationIgnored private var scriptProblems: [String] = []
     @ObservationIgnored private var usage: Usage
@@ -87,6 +89,7 @@ final class LauncherModel {
     @ObservationIgnored var copyClipboardItem: (_ item: ClipboardItem, _ keepsFormatting: Bool) -> Void = { _, _ in }
     /// クリップボードの内容を最前面のアプリに貼り付ける。権限がなければ false
     @ObservationIgnored var pasteCurrent: () -> Bool = { false }
+    @ObservationIgnored var pasteSnippet: (SnippetRenderer.Output) -> Bool = { _ in false }
     @ObservationIgnored var configDidChange: (Config) -> Void = { _ in }
 
     init(paths: AppPaths) {
@@ -97,7 +100,7 @@ final class LauncherModel {
 
     // MARK: - 設定とデータの読み込み
 
-    /// 設定を読み直す。壊れたファイルは上書きせず、問題を知らせる。
+    /// 設定・スニペットを読み直す。壊れたファイルは上書きせず、問題を知らせる。
     @discardableResult
     func reloadFiles() -> Bool {
         var succeeded = true
@@ -113,6 +116,12 @@ final class LauncherModel {
         } catch {
             succeeded = false
             notify("config.toml を読み込めません: \(Self.describe(error))", true)
+        }
+        do {
+            snippets = try SnippetFile.read(from: paths.snippetsFile).inheritingIDs(from: snippets)
+        } catch {
+            succeeded = false
+            notify("snippets.toml を読み込めません: \(Self.describe(error))", true)
         }
         clipboard.maxItems = config.clipboard.maxItems
         clipboard.maxAge = TimeInterval(config.clipboard.maxDays) * 86400
@@ -182,7 +191,7 @@ final class LauncherModel {
 
     func isShowing(_ screen: Screen) -> Bool {
         switch (screen, self.screen) {
-        case (.clipboard, .clipboard), (.scriptFolders, .scriptFolders): true
+        case (.clipboard, .clipboard), (.snippets, .snippets), (.scriptFolders, .scriptFolders): true
         default: false
         }
     }
@@ -266,9 +275,10 @@ final class LauncherModel {
         items = switch screen {
         case .root: rootItems()
         case .clipboard: clipboardItems()
+        case .snippets: snippetItems()
         case .scriptFolders: scriptFolderItems()
         case .confirmation(let confirmation): confirmationItems(confirmation)
-        case .scriptOutput, .shortcutForm: []
+        case .scriptOutput, .snippetForm, .shortcutForm: []
         }
         if selection != 0, let index = items.firstIndex(where: { $0.id == selectedID }) {
             selection = index
@@ -431,6 +441,10 @@ final class LauncherModel {
         return [
             command("clipboard", "クリップボード履歴", "list.clipboard", .iconRed,
                     keywords: "clipboard history", presentation: .screen(.clipboard)) { [self] in push(.clipboard) },
+            command("snippets", "スニペットを検索", "quote.opening", .iconViolet,
+                    keywords: "snippets search", presentation: .screen(.snippets)) { [self] in push(.snippets) },
+            command("new-snippet", "スニペットを作成", "plus", .iconViolet,
+                    keywords: "create new snippet", presentation: .window) { [self] in editSnippet(nil) },
             command("config", "設定ファイルを開く", "slider.horizontal.3", .iconGray,
                     keywords: "settings config preferences 環境設定") { [self] in open(paths.configFile) },
             command("scripts", "スクリプトのフォルダーを管理", "folder", .iconGreen,

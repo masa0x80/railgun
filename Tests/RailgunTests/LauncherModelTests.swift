@@ -86,6 +86,48 @@ import Testing
         model.present()
         guard case .clipboard = model.screen else { Issue.record("確認画面が残っている"); return }
     }
+
+    @Test func createsEditsAndDeletesSnippets() throws {
+        model.push(.snippets)
+        model.push(.snippetForm(.init(snippet: Snippet(name: "", text: ""), isNew: true)))
+        model.saveSnippet(.init(snippet: Snippet(name: "", text: "x"), isNew: true))
+        #expect(messages.last?.isError == true && model.snippets.isEmpty)
+
+        model.saveSnippet(.init(snippet: Snippet(name: "Mail", text: "a", keyword: " ;m "), isNew: true))
+        #expect(model.snippets.first?.keyword == ";m")
+        #expect(model.selectedItem?.title == "Mail")
+        #expect(try SnippetFile.read(from: model.paths.snippetsFile).count == 1)
+
+        // ID はファイルに書かず、編集中に読み直しても同じ項目を更新する
+        #expect(try !String(contentsOf: model.paths.snippetsFile, encoding: .utf8).contains("id"))
+        var editing = model.snippets[0]
+        #expect(model.reloadFiles())
+        editing.text = "b"
+        // 読み直す前に直接書き足した内容も残す
+        let file = try String(contentsOf: model.paths.snippetsFile, encoding: .utf8)
+        try ("# メモ\n" + file).write(to: model.paths.snippetsFile, atomically: true, encoding: .utf8)
+        model.saveSnippet(.init(snippet: editing, isNew: false))
+        #expect(model.snippets.map(\.text) == ["b"])
+        #expect(try String(contentsOf: model.paths.snippetsFile, encoding: .utf8)
+            == "# メモ\nMail = { keyword = \";m\", text = \"b\" }\n")
+
+        model.push(.snippets)
+        model.saveSnippet(.init(snippet: Snippet(name: "Other", text: "b", keyword: ";m"), isNew: true))
+        #expect(model.snippets.count == 1)
+        model.saveSnippet(.init(snippet: Snippet(name: " Mail", text: "c"), isNew: true))
+        #expect(model.snippets.map(\.text) == ["b"] && messages.last?.text.contains("名前") == true)
+
+        #expect(model.performShortcut("d"))
+        model.submit()
+        #expect(model.snippets.isEmpty)
+    }
+
+    @Test func neverOverwritesBrokenSnippetsFile() throws {
+        try "[broken".write(to: model.paths.snippetsFile, atomically: true, encoding: .utf8)
+        #expect(!model.reloadFiles())
+        model.saveSnippet(.init(snippet: Snippet(name: "A", text: "a"), isNew: true))
+        #expect(try String(contentsOf: model.paths.snippetsFile, encoding: .utf8) == "[broken")
+    }
     @Test func managesClipboardHistory() {
         model.clipboard.add(text: "first line\nsecond", sourceApp: "Notes")
         model.clipboard.add(text: "other", sourceApp: nil)
@@ -309,6 +351,7 @@ import Testing
         model.clipboard.add(text: "見出し", rich: ["public.html": Data("<h1>見出し</h1>".utf8)], sourceApp: "Safari")
         model.clipboard.add(text: "func hello() {\n    print(\"こんにちは\")\n}", sourceApp: "Xcode")
         model.clipboard.add(text: "https://example.com", sourceApp: "Safari")
+        model.saveSnippet(.init(snippet: Snippet(name: "署名", text: "お世話になっております。\n{cursor}", keyword: ";sig"), isNew: true))
         try await addScript("a.sh", """
             # title = "翻訳"
             # mode = "fullOutput"
@@ -383,6 +426,10 @@ import Testing
         model.clipboard.add(png: png, sourceApp: "Preview")
         model.refresh()
         try await capture("clipboard-image")
+        model.present(.snippets)
+        try await capture("snippets")
+        model.push(.snippetForm(.init(snippet: model.snippets[0], isNew: false)))
+        try await capture("snippet-form")
         model.present(.root)
         model.query = "翻訳"
         model.setArgumentValue("こんにちは", at: 0)

@@ -25,6 +25,34 @@ import Testing
         #expect(fired == 1)
     }
 
+    @Test func keyTapExpandsKeywordAndIgnoresOwnEvents() throws {
+        let expander = SnippetExpander()
+        var expanded: [String] = []
+        expander.snippets = { [Snippet(name: "sig", text: "x", keyword: ";s")] }
+        expander.onExpand = { expanded.append($0.name) }
+
+        func send(_ text: String, marked: Bool = false) throws {
+            let event = try #require(CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: true))
+            event.flags = []
+            let characters = Array(text.utf16)
+            event.keyboardSetUnicodeString(stringLength: characters.count, unicodeString: characters)
+            if marked { event.setIntegerValueField(.eventSourceUserData, value: Paster.eventMarker) }
+            let proxy = try #require(OpaquePointer(bitPattern: 1))
+            _ = snippetTapCallback(
+                proxy, type: .keyDown, event: event, context: Unmanaged.passUnretained(expander).toOpaque())
+        }
+        try send(";", marked: true)
+        try send("s")
+        #expect(expanded.isEmpty)
+        // 日本語入力がオンの環境では、仕様どおり展開されない
+        let source = TISCopyCurrentKeyboardInputSource().takeRetainedValue()
+        let pointer = TISGetInputSourceProperty(source, kTISPropertyInputSourceIsASCIICapable)
+        let isASCII = pointer.map { CFBooleanGetValue(Unmanaged<CFBoolean>.fromOpaque($0).takeUnretainedValue()) } ?? true
+        try send(";")
+        try send("s")
+        #expect(expanded == (isASCII ? ["sig"] : []))
+    }
+
     @Test func reopeningSelectsPreviousInput() async throws {
         _ = NSApplication.shared
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("railgun-show-\(UUID().uuidString)")

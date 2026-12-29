@@ -19,6 +19,10 @@ struct LauncherView: View {
                 FormHeader(title: script.title, back: model.pop)
                 Divider()
                 ScriptOutputView(model: model)
+            case .snippetForm(let draft):
+                FormHeader(title: draft.isNew ? "スニペットを作成" : "スニペットを編集", back: model.pop)
+                Divider()
+                SnippetFormView(model: model, draft: draft)
             case .shortcutForm(let draft):
                 FormHeader(title: draft.title, back: model.pop)
                 Divider()
@@ -65,6 +69,7 @@ private struct SearchField: View {
     private var prompt: String {
         switch model.screen {
         case .clipboard: "クリップボードの履歴を検索…"
+        case .snippets: "スニペットを検索…"
         case .scriptFolders: "フォルダーを検索…"
         case .confirmation: "確認"
         default: "アプリやコマンドを検索、または計算式を入力…"
@@ -161,7 +166,7 @@ private struct ItemListView: View {
 
     private var showsDetail: Bool {
         switch model.screen {
-        case .clipboard: model.selectedItem?.detail != nil
+        case .clipboard, .snippets: model.selectedItem?.detail != nil
         default: false
         }
     }
@@ -575,5 +580,40 @@ private struct ShortcutFormView: View {
             FormFooter { model.saveShortcut(draft) }
         }
         .onAppear { isAliasFocused = true }
+    }
+}
+
+private struct SnippetFormView: View {
+    let model: LauncherModel
+    @State var draft: LauncherModel.SnippetDraft
+    @FocusState private var isNameFocused: Bool
+
+    private var keyword: Binding<String> {
+        Binding(get: { draft.snippet.keyword ?? "" }, set: { draft.snippet.keyword = $0 })
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 12) {
+                    TextField("名前", text: $draft.snippet.name).focused($isNameFocused)
+                    TextField("キーワード（任意、例: ;mail）", text: keyword).frame(width: 260)
+                }
+                .textFieldStyle(.roundedBorder)
+                .controlSize(.large)
+                TextEditor(text: $draft.snippet.text)
+                    .font(.system(size: 13, design: .monospaced))
+                    .scrollContentBackground(.hidden)
+                    .padding(8)
+                    .background(.background.opacity(0.6), in: RoundedRectangle(cornerRadius: Radius.row, style: .continuous))
+                    .overlay { RoundedRectangle(cornerRadius: Radius.row, style: .continuous).strokeBorder(.primary.opacity(0.12)) }
+                    .accessibilityLabel("本文")
+            }
+            .padding(18)
+            FormFooter(hint: "{clipboard} {date} {time} {datetime} {day} {uuid} {cursor} が使えます") {
+                model.saveSnippet(draft)
+            }
+        }
+        .onAppear { isNameFocused = true }
     }
 }
