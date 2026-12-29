@@ -49,6 +49,7 @@ struct ItemDetail {
     /// 中身をプレビューするファイル
     var files: [URL] = []
     var isMonospaced = false
+    var word: DictionaryWord?
     var metadata: [(label: String, value: String)] = []
 }
 

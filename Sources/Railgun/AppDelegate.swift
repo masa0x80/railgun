@@ -51,6 +51,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         model.calendarAccess = { [calendar] in calendar.access }
         model.calendarEvents = { [calendar] in calendar.events }
         model.requestCalendarAccess = { [calendar] in await calendar.requestAccess() }
+        model.searchDictionary = DictionaryService.search
+        model.isInDictionary = DictionaryService.contains
         model.chooseFolders = { [weak self] in self?.chooseFolders() ?? [] }
         model.isWindowVisible = { [weak self] in self?.panel.isVisible ?? false }
         model.showWindow = { [weak self] in self?.showPanel() }

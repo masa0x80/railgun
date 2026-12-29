@@ -457,6 +457,19 @@ private func temporaryDirectory() throws -> URL {
         #expect(apps.contains { $0.fileName == "Finder" })
     }
 
+    @Test func parsesDictionaryMarkup() {
+        let paragraphs = DictionaryMarkup.parse("""
+            <html><head><style>a{}</style></head><body><entry><span class="hg x_xh0"><span class="hw">run </span>\
+            <span> | </span><span> | rən | </span></span><span class="se1 x_xd0"><span class="posg x_xdh">verb </span>\
+            <span class="x_xd1"><span class="x_xdh">1 </span><span class="x_xd2">move &amp; go: <span class="eg">I run.</span></span></span>\
+            </span></entry></body></html>
+            """)
+        #expect(paragraphs?.map(\.text) == ["run | rən |", "verb", "1 move & go: I run."])
+        #expect(paragraphs?.map(\.indent) == [0, 0, 1])
+        #expect(paragraphs?.last?.runs.map(\.style) == [.label, .body, .example])
+        #expect(DictionaryMarkup.parse("<broken") == nil)
+    }
+
     @Test func readsDatesFromText() throws {
         let calendar = Calendar.current
         let dentist = try #require(DateText.parse("明日10時に歯医者"))

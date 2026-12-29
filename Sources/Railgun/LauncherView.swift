@@ -80,6 +80,7 @@ private struct SearchField: View {
         case .snippets: "スニペットを検索…"
         case .calendar: "予定を検索…"
         case .reminders: "リマインダーを検索…"
+        case .dictionary: "調べたい言葉を入力…"
         case .scriptFolders: "フォルダーを検索…"
         case .confirmation: "確認"
         default: "アプリやコマンドを検索、または計算式を入力…"
@@ -176,7 +177,7 @@ private struct ItemListView: View {
 
     private var showsDetail: Bool {
         switch model.screen {
-        case .clipboard, .snippets, .calendar, .reminders: model.selectedItem?.detail != nil
+        case .clipboard, .snippets, .calendar, .reminders, .dictionary: model.selectedItem?.detail != nil
         default: false
         }
     }
@@ -191,9 +192,15 @@ private struct ItemListView: View {
                 list
                 if showsDetail, let item = model.selectedItem, let detail = item.detail {
                     Divider()
-                    DetailView(title: item.title, detail: detail)
-                        .id(item.id)
-                        .frame(width: 520)
+                    Group {
+                        if let word = detail.word {
+                            DictionaryView(word: word)
+                        } else {
+                            DetailView(title: item.title, detail: detail)
+                        }
+                    }
+                    .id(item.id)
+                    .frame(width: 520)
                 }
             }
             .frame(maxHeight: .infinity)
@@ -382,6 +389,59 @@ private struct DetailView: View {
             .font(detail.isMonospaced ? .system(size: 12, design: .monospaced) : .callout)
             .textSelection(.enabled)
             .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// 辞書ごとに語釈を並べる。長い項目もあるので、見えている段落だけを組み立てる。
+private struct DictionaryView: View {
+    private enum Row {
+        case dictionary(String)
+        case paragraph(DictionaryMarkup.Paragraph)
+    }
+
+    let word: DictionaryWord
+
+    /// 遅延表示では入れ子の ForEach の ID が重なると段落が消えるため、1 列に並べる
+    private var rows: [Row] {
+        word.sections.flatMap { [.dictionary($0.dictionary)] + $0.paragraphs.map(Row.paragraph) }
+    }
+
+    var body: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 6) {
+                ForEach(Array(rows.enumerated()), id: \.offset) { index, row in
+                    switch row {
+                    case .dictionary(let name):
+                        if index > 0 { Divider().padding(.vertical, 8) }
+                        Text(name)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                    case .paragraph(let paragraph):
+                        Text(Self.styled(paragraph))
+                            .lineSpacing(3)
+                            .textSelection(.enabled)
+                            .padding(.leading, CGFloat(max(0, paragraph.indent - 1)) * 14)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+            }
+            .padding(16)
+        }
+    }
+
+    private static func styled(_ paragraph: DictionaryMarkup.Paragraph) -> AttributedString {
+        paragraph.runs.reduce(into: AttributedString()) { result, run in
+            var text = AttributedString(run.text)
+            switch run.style {
+            case .body: text.font = .system(size: 13)
+            case .headword: text.font = .system(size: 18, weight: .semibold)
+            case .label: text.font = .system(size: 13, weight: .semibold)
+            case .example:
+                text.font = .system(size: 13)
+                text.foregroundColor = .secondary
+            }
+            result += text
+        }
     }
 }
 

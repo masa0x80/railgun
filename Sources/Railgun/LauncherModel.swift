@@ -7,7 +7,7 @@ import SwiftUI
 @Observable
 final class LauncherModel {
     enum Screen {
-        case root, clipboard, snippets, calendar, reminders, scriptFolders
+        case root, clipboard, snippets, calendar, reminders, dictionary, scriptFolders
         case scriptOutput(ScriptCommand)
         case snippetForm(SnippetDraft)
         case shortcutForm(ShortcutDraft)
@@ -65,7 +65,7 @@ final class LauncherModel {
 
     var isList: Bool {
         switch screen {
-        case .root, .clipboard, .snippets, .calendar, .reminders, .scriptFolders, .confirmation: true
+        case .root, .clipboard, .snippets, .calendar, .reminders, .dictionary, .scriptFolders, .confirmation: true
         case .scriptOutput, .snippetForm, .shortcutForm, .eventForm, .reminderForm: false
         }
     }
@@ -106,6 +106,8 @@ final class LauncherModel {
     /// 削除と、繰り返しのこの回だけの削除。どちらも元に戻す処理を返す
     @ObservationIgnored var deleteReminder: (_ id: String) throws -> () throws -> Void = { _ in {} }
     @ObservationIgnored var skipReminder: (_ id: String) throws -> () throws -> Void = { _ in {} }
+    @ObservationIgnored var searchDictionary: (String) -> [DictionaryWord] = { _ in [] }
+    @ObservationIgnored var isInDictionary: (String) -> Bool = { _ in false }
 
     /// フォルダーの選択画面を出す。キャンセルなら空を返す
     @ObservationIgnored var chooseFolders: () async -> [URL] = { [] }
@@ -223,7 +225,9 @@ final class LauncherModel {
 
     func isShowing(_ screen: Screen) -> Bool {
         switch (screen, self.screen) {
-        case (.clipboard, .clipboard), (.snippets, .snippets), (.calendar, .calendar), (.reminders, .reminders), (.scriptFolders, .scriptFolders): true
+        case (.clipboard, .clipboard), (.snippets, .snippets), (.calendar, .calendar),
+             (.reminders, .reminders), (.dictionary, .dictionary),
+             (.scriptFolders, .scriptFolders): true
         default: false
         }
     }
@@ -310,6 +314,7 @@ final class LauncherModel {
         case .snippets: snippetItems()
         case .calendar: calendarItems()
         case .reminders: reminderItems()
+        case .dictionary: dictionaryItems()
         case .scriptFolders: scriptFolderItems()
         case .confirmation(let confirmation): confirmationItems(confirmation)
         case .scriptOutput, .snippetForm, .shortcutForm, .eventForm, .reminderForm: []
@@ -325,6 +330,7 @@ final class LauncherModel {
     }
 
     var emptyMessage: String {
+        if case .dictionary = screen, query.trimmingCharacters(in: .whitespaces).isEmpty { return "調べたい言葉を入力してください" }
         if !query.isEmpty { return "「\(query)」に一致するものはありません" }
         return switch screen {
         case .clipboard: config.clipboard.enabled ? "コピーした内容がここに並びます" : "履歴は config.toml で無効になっています"
@@ -396,6 +402,15 @@ final class LauncherModel {
             var item = result.item
             item.section = "検索結果"
             return item
+        }
+        if isInDictionary(query) {
+            results.append(Item(
+                id: "define", title: "「\(query)」を辞書で調べる", accessory: "辞書",
+                icon: .symbol("character.book.closed", .iconAmber), section: "辞書", opensScreen: true,
+                actions: [ItemAction("調べる") { [self] in
+                    push(.dictionary)
+                    self.query = query
+                }]))
         }
         return results
     }
@@ -498,6 +513,8 @@ final class LauncherModel {
                     keywords: "reminders todo task タスク やること", presentation: .screen(.reminders)) { [self] in push(.reminders) },
             command("new-reminder", "リマインダーを作成", "plus", .iconGreen,
                     keywords: "create new reminder todo task 登録 追加 タスク", presentation: .window) { [self] in createReminder() },
+            command("dictionary", "辞書で調べる", "character.book.closed", .iconAmber,
+                    keywords: "dictionary define word 辞書 英和 和英 国語", presentation: .screen(.dictionary)) { [self] in push(.dictionary) },
             command("config", "設定ファイルを開く", "slider.horizontal.3", .iconGray,
                     keywords: "settings config preferences 環境設定") { [self] in open(paths.configFile) },
             command("scripts", "スクリプトのフォルダーを管理", "folder", .iconGreen,

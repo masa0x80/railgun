@@ -738,6 +738,31 @@ import Testing
         #expect(!model.isList && messages.last?.isError == true)
     }
 
+    @Test func looksUpDictionary() {
+        model.isInDictionary = { $0 == "橋" }
+        model.searchDictionary = { query in
+            guard query == "橋" else { return [] }
+            return [DictionaryWord(title: "はし【橋】") {
+                [.init(dictionary: "国語", paragraphs: [
+                    .init(indent: 0, runs: [.init(text: "はし", style: .headword)]),
+                    .init(indent: 1, runs: [.init(text: "川に架ける。", style: .body)]),
+                ])]
+            }]
+        }
+        model.query = "橋"
+        #expect(model.items.last?.id == "define")
+        model.selection = model.items.count - 1
+        model.submit()
+        #expect(model.query == "橋")
+        #expect(model.items.map(\.title) == ["はし【橋】"])
+        #expect(model.selectedItem?.detail?.word?.text == "国語\nはし\n  川に架ける。")
+        model.query = "ない語"
+        #expect(model.items.isEmpty)
+        model.pop()
+        model.query = "ない語"
+        #expect(!model.items.contains { $0.id == "define" })
+    }
+
     /// 全画面を描画する。RAILGUN_SNAPSHOT_DIR を指定すると PNG を書き出す。
     @Test func rendersEveryScreen() async throws {
         _ = NSApplication.shared
@@ -813,11 +838,18 @@ import Testing
         (event.isRecurring, event.calendarID) = (true, "c")
         model.push(.eventForm(EventDraft(original: event, title: event.title, start: event.start, end: event.end, calendarID: "c", location: "会議室A", notes: "進捗の共有")))
         try await capture("event-form")
+        model.searchDictionary = DictionaryService.search
+        model.isInDictionary = DictionaryService.contains
         model.reminderAccess = { .granted }
         model.reminders = sampleReminders
         model.present(.reminders)
         model.moveSelection(1)
         try await capture("reminders")
+        model.present(.dictionary)
+        for query in ["はし", "running", "seren", "勉強しました", "zzqx"] {
+            model.query = query
+            try await capture("dictionary-" + query)
+        }
         model.present(.clipboard)
         model.moveSelection(1)
         try await capture("clipboard")
