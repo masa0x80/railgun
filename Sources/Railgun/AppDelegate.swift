@@ -1,0 +1,102 @@
+import AppKit
+import RailgunCore
+import ServiceManagement
+
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
+    private let model = LauncherModel(paths: .standard)
+    private let hud = HUD()
+    private let hotkeys = HotkeyCenter()
+    private lazy var panel = LauncherPanel(model: model)
+    private var statusItem: NSStatusItem?
+    private let loginItem = NSMenuItem(title: "ログイン時に起動", action: #selector(toggleLoginItem), keyEquivalent: "")
+
+    func applicationDidFinishLaunching(_: Notification) {
+        if let id = Bundle.main.bundleIdentifier,
+           NSRunningApplication.runningApplications(withBundleIdentifier: id).count > 1 {
+            NSApp.terminate(nil)
+            return
+        }
+        connect()
+        setUpStatusItem()
+        model.reloadFiles()
+        Task { await model.rescan() }
+    }
+
+    func applicationShouldHandleReopen(_: NSApplication, hasVisibleWindows _: Bool) -> Bool {
+        show()
+        return false
+    }
+
+    /// モデルと OS の機能をつなぐ。
+    private func connect() {
+        model.hide = { [weak self] in self?.panel.orderOut(nil) }
+        model.notify = { [weak self] in self?.hud.show($0, isError: $1) }
+        model.resetWindowPosition = { [weak self] in self?.panel.resetPosition() }
+        model.configDidChange = { [weak self] in self?.apply($0) }
+    }
+
+    private func apply(_ config: Config) {
+        registerHotkeys(config)
+    }
+
+    private func registerHotkeys(_ config: Config) {
+        hotkeys.unregisterAll()
+        let assignments: [(String?, () -> Void)] = [(config.hotkeys.launcher, { [weak self] in self?.toggle() })]
+        for case (let text?, let handler) in assignments {
+            guard let hotkey = Hotkey(text), hotkeys.register(hotkey, handler: handler) else {
+                hud.show("ショートカット「\(text)」を登録できません", isError: true)
+                continue
+            }
+        }
+    }
+
+    private func toggle() {
+        if panel.isVisible { panel.orderOut(nil) } else { show() }
+    }
+
+    private func show() {
+        model.present()
+        showPanel()
+    }
+
+    private func showPanel() {
+        model.refresh()
+        panel.show()
+        Task { await model.rescan() }
+    }
+
+    // MARK: - メニューバー
+
+    private func setUpStatusItem() {
+        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        item.button?.image = MenuBarIcon.make()
+        let menu = NSMenu()
+        menu.delegate = self
+        menu.addItem(withTitle: "Railgun を開く", action: #selector(openLauncher), keyEquivalent: "").target = self
+        menu.addItem(.separator())
+        loginItem.target = self
+        menu.addItem(loginItem)
+        menu.addItem(.separator())
+        menu.addItem(withTitle: "終了", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "")
+        item.menu = menu
+        statusItem = item
+    }
+
+    func menuWillOpen(_: NSMenu) {
+        loginItem.state = SMAppService.mainApp.status == .enabled ? .on : .off
+    }
+
+    @objc private func openLauncher() { show() }
+
+    @objc private func toggleLoginItem() {
+        do {
+            if SMAppService.mainApp.status == .enabled {
+                try SMAppService.mainApp.unregister()
+            } else {
+                try SMAppService.mainApp.register()
+            }
+        } catch {
+            hud.show("ログイン項目を変更できません: \(error.localizedDescription)", isError: true)
+        }
+    }
+}

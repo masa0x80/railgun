@@ -1,0 +1,116 @@
+import AppKit
+import Carbon.HIToolbox
+import RailgunCore
+import Testing
+@testable import Railgun
+
+/// OS から C の関数として呼ばれる部分と、キー操作の割り当て。
+@Suite(.serialized) struct IntegrationTests {
+    @Test func hotkeyCallbackReachesHandler() throws {
+        _ = NSApplication.shared
+        let center = HotkeyCenter()
+        defer { center.unregisterAll() }
+        var fired = 0
+        // 普段使われない組み合わせで登録する
+        let hotkey = try #require(Hotkey("cmd+ctrl+option+shift+f12"))
+        try #require(center.register(hotkey) { fired += 1 })
+
+        var event: EventRef?
+        CreateEvent(nil, OSType(kEventClassKeyboard), UInt32(kEventHotKeyPressed), 0, 0, &event)
+        var id = EventHotKeyID(signature: 0x5241_494C, id: 1)
+        SetEventParameter(
+            event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID),
+            MemoryLayout<EventHotKeyID>.size, &id)
+        SendEventToEventTarget(event, GetApplicationEventTarget())
+        #expect(fired == 1)
+    }
+
+    @Test func reopeningSelectsPreviousInput() async throws {
+        _ = NSApplication.shared
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("railgun-show-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let model = LauncherModel(paths: AppPaths(config: root.appendingPathComponent("c"), data: root.appendingPathComponent("d")))
+        model.reloadFiles()
+        let panel = LauncherPanel(model: model)
+        defer { panel.orderOut(nil) }
+        panel.show()
+        try await Task.sleep(for: .milliseconds(300))
+        model.query = "abc"
+        try await Task.sleep(for: .milliseconds(200))
+        panel.orderOut(nil)
+        model.present()
+        panel.show()
+        try await Task.sleep(for: .milliseconds(200))
+        let editor = try #require(panel.firstResponder as? NSTextView)
+        #expect(editor.string == "abc")
+        #expect(editor.selectedRange() == NSRange(location: 0, length: 3))
+    }
+
+    @Test func remembersMovedPosition() throws {
+        _ = NSApplication.shared
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("railgun-move-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let model = LauncherModel(paths: AppPaths(config: root.appendingPathComponent("c"), data: root.appendingPathComponent("d")))
+        let panel = LauncherPanel(model: model)
+        panel.show()
+        let initial = panel.frame.origin
+        let moved = NSPoint(x: initial.x + 30, y: initial.y - 40)
+        panel.setFrameOrigin(moved)
+        panel.orderOut(nil)
+        panel.show()
+        #expect(panel.frame.origin == moved)
+        panel.orderOut(nil)
+
+        // 再起動しても覚えている
+        let restarted = LauncherPanel(model: model)
+        restarted.show()
+        #expect(restarted.frame.origin == moved)
+        restarted.resetPosition()
+        #expect(restarted.frame.origin == initial)
+        restarted.orderOut(nil)
+    }
+
+    @Test func findsScreenWithDock() {
+        let left = NSRect(x: 0, y: 0, width: 1000, height: 800), right = NSRect(x: 1000, y: -200, width: 1600, height: 1000)
+        func area(_ frame: NSRect, _ minX: CGFloat = 0, _ maxX: CGFloat = 0, _ minY: CGFloat = 0) -> (NSRect, NSRect) {
+            (frame, NSRect(x: frame.minX + minX, y: frame.minY + minY,
+                           width: frame.width - minX - maxX, height: frame.height - minY - 30))
+        }
+        #expect(NSScreen.dockIndex(areas: [area(left), area(right, 0, 0, 70)]) == 1)
+        #expect(NSScreen.dockIndex(areas: [area(left, 70), area(right)]) == 0)
+        #expect(NSScreen.dockIndex(areas: [area(left), area(right, 0, 70)]) == 1)
+        // 自動的に隠しているとき
+        #expect(NSScreen.dockIndex(areas: [area(left), area(right)]) == nil)
+        #expect(NSScreen.dockIndex(displays: [left, right], dockWindows: [right]) == 1)
+        #expect(NSScreen.dockIndex(displays: [left, right], dockWindows: []) == nil)
+        #expect(NSScreen.withDock != nil)
+    }
+
+    @Test func panelHandlesKeys() throws {
+        _ = NSApplication.shared
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("railgun-keys-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let model = LauncherModel(paths: AppPaths(config: root.appendingPathComponent("c"), data: root.appendingPathComponent("d")))
+        var hidden = false
+        model.hide = { hidden = true }
+        model.reloadFiles()
+        let panel = LauncherPanel(model: model)
+
+        func press(_ keyCode: UInt16, _ characters: String = "", _ flags: NSEvent.ModifierFlags = []) throws -> Bool {
+            panel.handle(try #require(NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: 0, context: nil,
+                characters: characters, charactersIgnoringModifiers: characters, isARepeat: false, keyCode: keyCode)))
+        }
+        #expect(try press(125, "", [.function, .numericPad]))
+        #expect(model.selection == 1)
+        #expect(try press(35, "p", .control))
+        #expect(model.selection == 0)
+        #expect(try press(40, "k", .command))
+        #expect(model.isShowingActions)
+        #expect(try press(53))
+        #expect(!model.isShowingActions && !hidden)
+        #expect(try !press(0, "a"))
+        #expect(try press(53))
+        #expect(hidden)
+    }
+}

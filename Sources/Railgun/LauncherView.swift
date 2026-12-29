@@ -1,0 +1,277 @@
+import AppKit
+import RailgunCore
+import SwiftUI
+
+/// 外側ほど大きくし、内側の角と平行に見えるようにする。
+private enum Radius {
+    static let window: CGFloat = 22
+    static let popover: CGFloat = 16
+    static let row: CGFloat = 11
+}
+
+struct LauncherView: View {
+    @Bindable var model: LauncherModel
+
+    var body: some View {
+        VStack(spacing: 0) {
+            switch model.screen {
+            default:
+                SearchField(model: model)
+                Divider()
+                ItemListView(model: model)
+                Divider()
+                Footer(model: model)
+            }
+        }
+        .frame(width: LauncherPanel.size.width, height: LauncherPanel.size.height)
+        .overlay(alignment: .bottomTrailing) {
+            if model.isShowingActions, let item = model.selectedItem {
+                ActionsView(model: model, item: item)
+            }
+        }
+        // 文字の入力欄とボタン以外なら、どこをつかんでも動かせる
+        .contentShape(Rectangle())
+        .gesture(WindowDragGesture())
+        .modifier(GlassBackground(shape: RoundedRectangle(cornerRadius: Radius.window, style: .continuous)))
+    }
+}
+
+private struct BackButton: View {
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "chevron.left")
+                .frame(width: 26, height: 26)
+                .background(.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 6))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("戻る")
+    }
+}
+
+private struct SearchField: View {
+    @Bindable var model: LauncherModel
+    @FocusState private var focus: LauncherModel.Field?
+
+    private var prompt: String {
+        switch model.screen {
+        default: "アプリやコマンドを検索…"
+        }
+    }
+
+    var body: some View {
+        HStack(spacing: 12) {
+            if model.stack.count > 1 { BackButton(action: model.pop) }
+            TextField(prompt, text: $model.query)
+                .textFieldStyle(.plain)
+                .font(.system(size: 20))
+                .autocorrectionDisabled()
+                .focused($focus, equals: .query)
+        }
+        .padding(.horizontal, 18)
+        .frame(height: 58)
+        .onAppear { applyFocus() }
+        .onChange(of: model.focusToken) { applyFocus() }
+        .onChange(of: model.focusedField) { applyFocus() }
+        .onChange(of: focus) { if let focus { model.focusedField = focus } }
+    }
+
+    private func applyFocus() {
+        focus = model.focusedField
+    }
+}
+
+// MARK: - 一覧
+
+private struct ItemListView: View {
+    let model: LauncherModel
+
+    var body: some View {
+        if model.items.isEmpty {
+            Text(model.emptyMessage)
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            HStack(spacing: 0) {
+                list
+            }
+            .frame(maxHeight: .infinity)
+        }
+    }
+
+    private var list: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 2) {
+                    ForEach(Array(model.items.enumerated()), id: \.element.id) { index, item in
+                        if !item.section.isEmpty, index == 0 || model.items[index - 1].section != item.section {
+                            Text(item.section)
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 10)
+                                .padding(.top, index == 0 ? 2 : 10)
+                                .padding(.bottom, 2)
+                        }
+                        ItemRow(item: item, isSelected: index == model.selection)
+                            .onTapGesture(count: 2) {
+                                model.selection = index
+                                model.performAction(at: 0)
+                            }
+                            .simultaneousGesture(TapGesture().onEnded { model.selection = index })
+                    }
+                }
+                .padding(8)
+            }
+            .onChange(of: model.selection) { scroll(proxy) }
+            .onChange(of: model.query) { scroll(proxy) }
+            // 画面を開いたときは、選択中の項目の前後も見えるように中央へ寄せる
+            .onChange(of: [model.focusToken, model.stack.count]) { scroll(proxy, isOpening: true) }
+        }
+    }
+
+    private func scroll(_ proxy: ScrollViewProxy, isOpening: Bool = false) {
+        guard let id = model.selectedItem?.id else { return }
+        // 先頭では見出しも見えるように上端へ寄せる
+        proxy.scrollTo(id, anchor: model.selection == 0 ? .bottom : isOpening ? .center : nil)
+    }
+}
+
+private struct ItemRow: View {
+    let item: Item
+    let isSelected: Bool
+
+    var body: some View {
+        HStack(spacing: 10) {
+            ItemIconView(icon: item.icon)
+            Text(item.title).lineLimit(1).layoutPriority(1)
+            Text(item.subtitle).foregroundStyle(.secondary).lineLimit(1)
+            Spacer(minLength: 8)
+            Text(item.accessory).font(.caption).foregroundStyle(.secondary).lineLimit(1).fixedSize()
+        }
+        .padding(.horizontal, 10)
+        .frame(height: 51)
+        .background(.primary.opacity(isSelected ? 0.1 : 0), in: RoundedRectangle(cornerRadius: Radius.row, style: .continuous))
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+}
+
+private struct ItemIconView: View {
+    let icon: ItemIcon
+
+    var body: some View {
+        Group {
+            switch icon {
+            case .symbol(let name, let color):
+                // 落ち着いた色の絵柄。地は、ダークモードではアプリのアイコンと同じ黒、ライトモードでは白にする
+                let shape = RoundedRectangle(cornerRadius: 9, style: .continuous)
+                Image(systemName: name)
+                    .font(.system(size: 16, weight: .medium))
+                    .foregroundStyle(color)
+                    .frame(width: 34, height: 34)
+                    .background(
+                        LinearGradient(
+                            colors: [.iconBackgroundTop, .iconBackgroundBottom], startPoint: .top, endPoint: .bottom),
+                        in: shape)
+                    .overlay { shape.strokeBorder(Color.iconBorder, lineWidth: 0.5) }
+            case .file(let path):
+                Image(nsImage: ImageCache.icon(path)).resizable().scaledToFit()
+            }
+        }
+        .frame(width: 39, height: 39)
+        .accessibilityHidden(true)
+    }
+}
+
+private enum ImageCache {
+    private static let icons = NSCache<NSString, NSImage>()
+    static func icon(_ path: String) -> NSImage {
+        if let cached = icons.object(forKey: path as NSString) { return cached }
+        let icon = NSWorkspace.shared.icon(forFile: path)
+        icons.setObject(icon, forKey: path as NSString)
+        return icon
+    }
+}
+
+// MARK: - 操作
+
+private struct KeyCap: View {
+    let text: String
+
+    var body: some View {
+        Text(text)
+            .font(.caption)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(.primary.opacity(0.09), in: RoundedRectangle(cornerRadius: 4))
+    }
+}
+
+private struct Footer: View {
+    let model: LauncherModel
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Text("Railgun").foregroundStyle(.secondary)
+            Spacer()
+            if let action = model.selectedItem?.actions.first {
+                Button(action: model.submit) {
+                    Text(action.title)
+                    KeyCap(text: "⏎")
+                }
+                Divider().frame(height: 14)
+                Button(action: model.toggleActions) {
+                    Text("操作")
+                    KeyCap(text: "⌘K")
+                }
+            }
+        }
+        .buttonStyle(.plain)
+        .font(.callout)
+        .padding(.horizontal, 20)
+        .frame(height: 42)
+    }
+}
+
+private struct ActionsView: View {
+    let model: LauncherModel
+    let item: Item
+
+    private func shortcut(_ index: Int, _ action: ItemAction) -> String? {
+        switch index {
+        case 0: "⏎"
+        case 1: "⌘⏎"
+        default: action.key.map { "⌘" + $0.uppercased() }
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            ForEach(Array(item.actions.enumerated()), id: \.offset) { index, action in
+                Button { model.performAction(at: index) } label: {
+                    HStack {
+                        Text(action.title).foregroundStyle(action.isDestructive ? Color.red : Color.primary)
+                        Spacer()
+                        if let shortcut = shortcut(index, action) { KeyCap(text: shortcut) }
+                    }
+                    .padding(.horizontal, 10)
+                    .frame(height: 32)
+                    .background(
+                        .primary.opacity(index == model.actionSelection ? 0.1 : 0),
+                        in: RoundedRectangle(cornerRadius: Radius.row, style: .continuous))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(6)
+        .frame(width: 300)
+        .background(.thickMaterial, in: RoundedRectangle(cornerRadius: Radius.popover, style: .continuous))
+        .overlay { RoundedRectangle(cornerRadius: Radius.popover, style: .continuous).strokeBorder(.primary.opacity(0.12)) }
+        .shadow(radius: 12, y: 4)
+        .padding(.trailing, 10)
+        .padding(.bottom, 50)
+    }
+}

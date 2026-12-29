@@ -1,0 +1,144 @@
+import AppKit
+import RailgunCore
+import SwiftUI
+
+/// 他のアプリを最前面に残したまま入力を受け取るパネル。
+/// 元のアプリが最前面のままなので、閉じた直後にそこへ貼り付けられる。
+final class LauncherPanel: NSPanel {
+    static let size = NSSize(width: 920, height: 600)
+
+    private let model: LauncherModel
+    private var keyMonitor: Any?
+
+    /// 既定の位置からのずれ。別のディスプレイへ動かしても、次はドックのあるディスプレイの似た位置に出る。
+    private struct Offset: Codable {
+        var x: CGFloat = 0
+        var y: CGFloat = 0
+    }
+    private var offset: Offset
+    /// 最後にプログラムから置いた位置。これと違えば利用者が動かしたとわかる
+    private var placedOrigin: NSPoint?
+
+    init(model: LauncherModel) {
+        self.model = model
+        offset = (try? JSONFile.read(Offset.self, from: model.paths.windowFile)) ?? Offset()
+        super.init(
+            contentRect: NSRect(origin: .zero, size: Self.size).insetBy(dx: -shadowMargin, dy: -shadowMargin),
+            styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        level = .floating
+        isOpaque = false
+        backgroundColor = .clear
+        hasShadow = false
+        hidesOnDeactivate = false
+        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
+        contentView = NSHostingView(rootView: LauncherView(model: model).padding(shadowMargin))
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self, event.window === self else { return event }
+            return self.handle(event) ? nil : event
+        }
+    }
+
+    override var canBecomeKey: Bool { true }
+
+    func show() {
+        // すでに表示中なら、利用者が動かした位置のままにする
+        if !isVisible { place() }
+        makeKeyAndOrderFront(nil)
+        // 前回の入力を選択しておき、そのまま打てば置き換わるようにする
+        if model.isList, let editor = firstResponder as? NSTextView, editor.isFieldEditor {
+            editor.selectAll(nil)
+        }
+    }
+
+    private static func defaultOrigin(in area: NSRect) -> NSPoint {
+        NSPoint(
+            x: area.midX - size.width / 2 - shadowMargin,
+            y: area.minY + (area.height - size.height) * 0.65 - shadowMargin)
+    }
+
+    private func place() {
+        guard let area = NSScreen.withDock?.visibleFrame else { return }
+        let base = Self.defaultOrigin(in: area)
+        // 画面の大きさが変わっても、はみ出して操作できなくならないようにする
+        func clamp(_ value: CGFloat, _ low: CGFloat, _ high: CGFloat) -> CGFloat { max(low, min(value, max(low, high))) }
+        setFrameOrigin(NSPoint(
+            x: clamp(base.x + offset.x, area.minX - shadowMargin, area.maxX + shadowMargin - frame.width),
+            y: clamp(base.y + offset.y, area.minY - shadowMargin, area.maxY + shadowMargin - frame.height)))
+        placedOrigin = frame.origin
+    }
+
+    func resetPosition() {
+        offset = Offset()
+        try? FileManager.default.removeItem(at: model.paths.windowFile)
+        place()
+    }
+
+    override func orderOut(_ sender: Any?) {
+        if isVisible, let placedOrigin, placedOrigin != frame.origin, let area = screen?.visibleFrame {
+            let base = Self.defaultOrigin(in: area)
+            offset = Offset(x: frame.origin.x - base.x, y: frame.origin.y - base.y)
+            self.placedOrigin = frame.origin
+            try? JSONFile.write(offset, to: model.paths.windowFile)
+        }
+        super.orderOut(sender)
+    }
+
+    override func resignKey() {
+        super.resignKey()
+        orderOut(nil)
+    }
+
+    // MARK: - キー操作
+
+    func handle(_ event: NSEvent) -> Bool {
+        // 日本語入力の変換中は、Enter・矢印・Esc を IME に任せる
+        if let editor = firstResponder as? NSTextView, editor.hasMarkedText() { return false }
+
+        let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
+        let key = event.charactersIgnoringModifiers?.lowercased().first
+
+        if event.keyCode == 53 {
+            model.escape()
+            return true
+        }
+        if flags == .command, let key, handleCommand(key, keyCode: event.keyCode) { return true }
+        guard model.isList else { return false }
+
+        switch (event.keyCode, flags.subtracting(.shift)) {
+        case (48, []) where flags.isEmpty: return model.openNextScreen()
+        case (126, []): model.moveSelection(-1)
+        case (125, []): model.moveSelection(1)
+        case (36, []), (76, []): model.submit()
+        case (51, []) where model.query.isEmpty && model.stack.count > 1 && !event.isARepeat: model.pop()
+        case (_, .control) where key == "p": model.moveSelection(-1)
+        case (_, .control) where key == "n": model.moveSelection(1)
+        default: return false
+        }
+        return true
+    }
+
+    private func handleCommand(_ key: Character, keyCode: UInt16) -> Bool {
+        if model.isList {
+            if keyCode == 36 || keyCode == 76 {
+                model.performAction(at: 1)
+                return true
+            }
+            if key == "k" {
+                model.toggleActions()
+                return true
+            }
+            if model.performShortcut(key) { return true }
+        }
+        // メニューバーを持たないアプリなので、編集のショートカットを自分で配送する
+        let selector: Selector? = switch key {
+        case "a": #selector(NSText.selectAll(_:))
+        case "c": #selector(NSText.copy(_:))
+        case "x": #selector(NSText.cut(_:))
+        case "v": #selector(NSText.paste(_:))
+        case "z": Selector(("undo:"))
+        default: nil
+        }
+        guard let selector else { return false }
+        return firstResponder?.tryToPerform(selector, with: nil) ?? false
+    }
+}

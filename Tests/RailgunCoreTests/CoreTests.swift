@@ -1,0 +1,143 @@
+import Foundation
+import Testing
+@testable import RailgunCore
+
+private func temporaryDirectory() throws -> URL {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent("railgun-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+    return url
+}
+
+@Suite struct FuzzyMatcherTests {
+    private func score(_ query: String, _ candidate: String) -> Int? {
+        FuzzyMatcher.score(query: query, candidates: [candidate])
+    }
+
+    @Test func ranksBetterMatchesHigher() throws {
+        let exact = try #require(score("safari", "Safari"))
+        let prefix = try #require(score("saf", "Safari"))
+        let word = try #require(score("code", "Visual Studio Code"))
+        let initials = try #require(score("vsc", "Visual Studio Code"))
+        let middle = try #require(score("far", "Safari"))
+        #expect(exact > prefix && prefix > word && word > middle && middle > initials)
+    }
+
+    @Test func handlesJapanese() {
+        #expect(score("めも", "メモ") != nil)
+        #expect(score("ｓａｆ", "Safari") != nil)
+    }
+
+    @Test func rejectsUnrelated() {
+        #expect(score("xyz", "Safari") == nil)
+        #expect(score("sfr", "Safari") == nil)
+        #expect(score("chrome zoom", "Google Chrome") == nil)
+        #expect(score("chrome google", "Google Chrome") != nil)
+    }
+}
+
+@Suite struct StorageTests {
+    @Test func writesThroughSymlinks() throws {
+        let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let real = directory.appendingPathComponent("real.json")
+        let link = directory.appendingPathComponent("link.json")
+        try "[]".write(to: real, atomically: true, encoding: .utf8)
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: real)
+        try JSONFile.write(["x"], to: link)
+        #expect(try JSONFile.read([String].self, from: real) == ["x"])
+        #expect((try? FileManager.default.destinationOfSymbolicLink(atPath: link.path)) != nil)
+    }
+
+    @Test func parsesHotkeys() {
+        #expect(Hotkey("option+space")?.keyCode == 49)
+        #expect(Hotkey("Cmd + Shift + V")?.modifiers == 0x0300)
+        #expect(Hotkey("f5") != nil)
+        #expect(Hotkey(keyCode: 9, modifiers: 0x0300)?.text == "shift+cmd+v")
+        #expect(Hotkey(keyCode: 9, modifiers: 0x0300)?.symbol == "⇧⌘V")
+        #expect(Hotkey("option+space")?.symbol == "⌥Space")
+        #expect(Hotkey(keyCode: 9, modifiers: 0) == nil)
+        #expect(Hotkey("a") == nil)
+        #expect(Hotkey("shift+a") == nil)
+        #expect(Hotkey("cmd") == nil)
+        #expect(Hotkey("cmd+nope") == nil)
+    }
+
+    @Test func usageDecays() {
+        var usage = Usage()
+        let now = Date()
+        usage.record("x", now: now)
+        #expect(usage.bonus("x", now: now) == 40)
+        #expect(usage.bonus("x", now: now.addingTimeInterval(7 * 86400)) == 20)
+        #expect(usage.bonus("y") == 0)
+    }
+
+    @Test func findsSettingsPanes() throws {
+        let panes = SettingsPane.scan(languages: ["ja-JP"])
+        #expect(Set(panes.map(\.id)).count == panes.count)
+        let displays = try #require(panes.first { $0.id == "com.apple.Displays-Settings.extension" })
+        #expect(displays.name == "ディスプレイ" && displays.otherNames == ["Displays"])
+        #expect(displays.url.absoluteString == "x-apple.systempreferences:com.apple.Displays-Settings.extension")
+        #expect(panes.contains { $0.name == "Wi-Fi" })
+        let battery = try #require(panes.first { $0.id == "com.apple.Battery-Settings.extension" })
+        #expect(battery.name == "バッテリー" && battery.iconPath == nil)
+        // 英語が優先でも、次に優先する日本語の名前で探せる
+        let english = SettingsPane.scan(languages: ["en-US", "ja-JP"])
+        #expect(english.contains { $0.name == "Displays" && $0.otherNames == ["ディスプレイ"] })
+        #expect(english.contains { $0.name == "Apple Account" && $0.otherNames.isEmpty })
+        #expect(english.contains { $0.name == "Wallpaper" && $0.otherNames == ["壁紙"] })
+        #expect(english.contains { $0.name == "Battery" && $0.otherNames == ["バッテリー"] })
+    }
+
+    @Test func findsInstalledApps() {
+        let apps = InstalledApp.scan()
+        #expect(apps.contains { $0.fileName == "Calculator" })
+        #expect(apps.contains { $0.fileName == "Finder" })
+    }
+}
+
+@Suite struct TOMLTests {
+    @Test func parsesValues() throws {
+        let text = #"""
+        # コメント
+        title = "a\tb \u3042 # 文字" # 行末
+        path = 'C:\x'
+        lines = """
+        one
+        two \
+            three"""
+        count = 1_000
+        hex = 0xFF
+        ratio = -1.5e2
+        on = true
+        list = [
+          1, # 途中のコメント
+          2,
+        ]
+        a.b = "dotted"
+
+        [table."key with.dot"]
+        inline = { x = 1, y.z = [] }
+        """#
+        #expect(try TOMLDocument(text).root == .table([
+            "title": .string("a\tb あ # 文字"), "path": .string("C:\\x"), "lines": .string("one\ntwo three"),
+            "count": .integer(1000), "hex": .integer(255), "ratio": .float(-150), "on": .bool(true),
+            "list": .array([.integer(1), .integer(2)]), "a": .table(["b": .string("dotted")]),
+            "table": .table(["key with.dot": .table([
+                "inline": .table(["x": .integer(1), "y": .table(["z": .array([])])]),
+            ])]),
+        ]))
+        #expect(try TOMLDocument("a = 1\r\n[b]\r\nc = 2\r\n").root
+            == .table(["a": .integer(1), "b": .table(["c": .integer(2)])]))
+    }
+
+    @Test(arguments: [
+        ("a = 1\na = 2", 2), ("[a]\n[a]", 2), ("a = { b = 1 }\n[a]", 2), ("a = { b = 1 }\na.c = 1", 2),
+        ("a.b = 1\n[a]", 2), ("a = 1\n[a.b]", 2), ("\na = option", 2), ("a = \"x\nb = 1", 1), ("a = 1 b = 2", 1),
+        ("a =", 1), ("a = [1", 1), ("a = 010", 1), ("a = \"\\q\"", 1), ("[[a]]", 1), ("a = 2026-01-01", 1),
+        ("a:b = 1", 1), ("a = { b = 1, b = 2 }", 1),
+    ])
+    func reportsErrorLine(text: String, line: Int) {
+        let error = #expect(throws: TOMLError.self) { try TOMLDocument(text) }
+        #expect(error?.line == line)
+    }
+}
