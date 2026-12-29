@@ -29,6 +29,8 @@ import Testing
         #expect(model.selectedItem?.title == "計算機")
         model.query = "カレ"
         #expect(model.selectedItem?.title == "カレンダー")
+        model.query = "1200*1.1"
+        #expect(model.selectedItem?.title == "1,320")
     }
 
     @Test func findsSettingsPanesByEitherName() {
@@ -83,5 +85,7 @@ import Testing
             try await capture(name)
         }
         window.appearance = nil
+        model.query = "2000*1.08"
+        try await capture("calculator")
     }
 }

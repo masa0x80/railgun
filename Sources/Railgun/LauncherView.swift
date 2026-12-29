@@ -56,7 +56,7 @@ private struct SearchField: View {
 
     private var prompt: String {
         switch model.screen {
-        default: "アプリやコマンドを検索…"
+        default: "アプリやコマンドを検索、または計算式を入力…"
         }
     }
 

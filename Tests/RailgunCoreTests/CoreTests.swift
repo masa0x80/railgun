@@ -8,6 +8,36 @@ private func temporaryDirectory() throws -> URL {
     return url
 }
 
+@Suite struct CalculatorTests {
+    @Test(arguments: [
+        ("1+2*3", "7"), ("(1+2)*3", "9"), ("0.1+0.2", "0.3"), ("1-0.9", "0.1"), ("-2^2", "-4"),
+        ("2^3^2", "512"), ("2^-1", "0.5"), ("2**10", "1024"), ("10/4", "2.5"), ("10%3", "1"),
+        ("200+10%", "220"), ("200-10%", "180"), ("50%", "0.5"), ("200*10%", "20"),
+        ("1,234*2", "2468"), ("2(3+4)", "14"), ("sqrt(16)+1", "5"), ("sin(pi)", "0"), ("log(1000)", "3"),
+        ("１＋２", "3"), ("6÷2×3", "9"), ("5ー3", "2"), ("6・2", "3"), ("1e3+1", "1001"), ("1+1=", "2"),
+        ("100000*100000", "10000000000"), ("1/3", "0.333333333333333"), ("1 - 1", "0"),
+    ])
+    func evaluates(input: String, expected: String) throws {
+        #expect(Calculator.format(try #require(Calculator.evaluate(input))) == expected)
+    }
+
+    @Test(arguments: ["", "5", "-5", "e", "pi", "1password", "safari", "1+", "(1", "1/0", "1..2", "foo(1)", "3 4"])
+    func rejects(input: String) {
+        #expect(Calculator.evaluate(input) == nil)
+    }
+
+    @Test func survivesDeepNesting() {
+        #expect(Calculator.evaluate(String(repeating: "(", count: 499) + "1") == nil)
+        #expect(Calculator.evaluate("2" + String(repeating: "^2", count: 249)) == nil)
+    }
+
+    @Test func groupsDigits() {
+        #expect(Calculator.format(1234567.5, grouping: true) == "1,234,567.5")
+        #expect(Calculator.format(-123456, grouping: true) == "-123,456")
+        #expect(Calculator.format(999, grouping: true) == "999")
+    }
+}
+
 @Suite struct FuzzyMatcherTests {
     private func score(_ query: String, _ candidate: String) -> Int? {
         FuzzyMatcher.score(query: query, candidates: [candidate])

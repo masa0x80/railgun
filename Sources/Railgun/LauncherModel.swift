@@ -214,6 +214,7 @@ final class LauncherModel {
         }
 
         var results: [Item] = []
+        if let value = Calculator.evaluate(query) { results.append(calculatorItem(query, value)) }
 
         var scored: [(item: Item, score: Int)] = []
         func add(_ item: Item, _ candidates: [String]) {
@@ -283,6 +284,17 @@ final class LauncherModel {
                     NSWorkspace.shared.activateFileViewerSelecting([app.url])
                 },
                 ItemAction("パスをコピー") { [self] in copy(app.url.path) },
+            ])
+    }
+
+    private func calculatorItem(_ expression: String, _ value: Double) -> Item {
+        let result = Calculator.format(value)
+        return Item(
+            id: "calculator", title: Calculator.format(value, grouping: true), subtitle: "\(expression) =",
+            accessory: "電卓", icon: .symbol("equal", .iconAmber), section: "電卓",
+            actions: [
+                ItemAction("結果をコピー") { [self] in copy(result) },
+                ItemAction("式と結果をコピー") { [self] in copy("\(expression) = \(result)") },
             ])
     }
 
