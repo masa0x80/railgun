@@ -321,10 +321,15 @@ import Testing
         model.submitSnippetInput(try input(), values: ["BRANCH": "a", "memo": "b"])
         #expect(pasted.last?.deleting == 3 && model.stack.count == 1)
 
+        // シェルからは、キーワードを渡して開く
+        #expect(!model.requestInput(forKeyword: "ない") && model.requestInput(forKeyword: snippet.keyword!) && shownCount == 2)
+        model.escape()
+        #expect(model.stack.count == 1)
+
         // やめたときや、閉じて開き直したときは、何も消さない
         #expect(model.requestInput(for: snippet))
         model.escape()
-        #expect(model.stack.count == 1 && hideCount == 4 && pasted.count == 3)
+        #expect(model.stack.count == 1 && hideCount == 5 && pasted.count == 3)
         #expect(model.requestInput(for: snippet))
         model.present()
         #expect(model.stack.count == 1)

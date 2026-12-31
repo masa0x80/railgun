@@ -8,8 +8,11 @@
 # .zshrc の最後のほうで読み込む
 zmodload zsh/mapfile
 
-# 一覧は「キーワード・すぐ実行するなら 1・カーソルの左側・右側」の繰り返しで、NUL で区切られている
+# 一覧は「キーワード・種類・カーソルの左側・右側」の繰り返しで、NUL で区切られている
+# 種類は、すぐ実行するなら 1、値の入力が必要なら ?、それ以外は空
 typeset -g RAILGUN_KEYWORDS="${RAILGUN_KEYWORDS:-$HOME/Library/Application Support/Railgun/shell-keywords}"
+# 値の入力フォームを開くためのコマンド。このファイルと同じアプリに入っている
+typeset -g RAILGUN_COMMAND="${RAILGUN_COMMAND:-${${(%):-%x}:A:h:h}/MacOS/Railgun}"
 
 # 展開したら 0 を返す。すぐ実行してよいかを REPLY に入れる
 _railgun_expand() {
@@ -39,9 +42,14 @@ _railgun_expand() {
     [[ $left == ([|\<\>\&]|[0-9]##[\<\>]|'$(')* ]] || return 1
   fi
 
+  if [[ $fields[i+1] == '?' ]]; then
+    # フォームで確定すると、Railgun がキーワードを消して貼り付ける。開けなければ、入力する位置にカーソルを置く
+    [[ -x $RAILGUN_COMMAND ]] && "$RAILGUN_COMMAND" --request-input "$word" &>/dev/null && return 0
+  else
+    REPLY=$fields[i+1]
+  fi
   LBUFFER="${LBUFFER[1,-$#word-1]}$left"
   RBUFFER=$fields[i+3]
-  REPLY=$fields[i+1]
   return 0
 }
 

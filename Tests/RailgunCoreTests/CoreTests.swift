@@ -264,8 +264,8 @@ private func temporaryDirectory() throws -> URL {
         #expect(fields(("gst", "git status"), (nil, "x"), ("gst", "あとのもの")) == ["gst", "1", "git status", "", ""])
         #expect(fields(("w", "x {cursor} y")) == ["w", "", "x ", " y", ""])
         #expect(fields(("e", "tail {cursor}")) == ["e", "", "tail ", "", ""])
-        #expect(fields(("r", "a {?x=@} {?y} {?z}")) == ["r", "", "a @ ", " ?z", ""])
-        #expect(fields(("d", "a {?x=@}")) == ["d", "", "a @", "", ""])
+        #expect(fields(("r", "a {?x=@} {?y} {?z}")) == ["r", "?", "a @ ", " ?z", ""])
+        #expect(fields(("d", "a {?x=@}")) == ["d", "?", "a @", "", ""])
         #expect(fields(("t", "{date format=\"yyyy\"}"), ("c", "{clipboard}")) == [""])
     }
 

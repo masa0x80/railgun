@@ -305,7 +305,8 @@ public struct SnippetRenderer {
 }
 
 /// シェルの入力行でキーワードを展開するための一覧。
-/// 1 件は「キーワード・すぐ実行するなら 1・カーソルの左側・右側」の 4 つで、それぞれの後に NUL を置く。
+/// 1 件は「キーワード・種類・カーソルの左側・右側」の 4 つで、それぞれの後に NUL を置く。
+/// 種類は、すぐ実行するなら 1、値の入力が必要なら ?、それ以外は空。
 public enum ShellKeywords {
     public static func text(for snippets: [Snippet]) -> String {
         let renderer = SnippetRenderer(clipboard: "")
@@ -318,9 +319,9 @@ public enum ShellKeywords {
             let unfilled = Set(snippet.placeholders.filter { values[$0] == nil })
             for name in unfilled { values[name] = "?" + name }
             let output = renderer.render(snippet.text, values: values, unfilled: unfilled)
-            let submits = snippet.placeholders.isEmpty && !output.placesCursor
+            let kind = !snippet.placeholders.isEmpty ? "?" : output.placesCursor ? "" : "1"
             return [
-                keyword, submits ? "1" : "", String(output.text.dropLast(output.cursorOffsetFromEnd)),
+                keyword, kind, String(output.text.dropLast(output.cursorOffsetFromEnd)),
                 String(output.text.suffix(output.cursorOffsetFromEnd)),
             ].map { $0 + "\0" }.joined()
         }.joined()

@@ -229,6 +229,12 @@ extension LauncherModel {
         return true
     }
 
+    /// シェルでキーワードが入力されたときに呼ぶ。
+    func requestInput(forKeyword keyword: String) -> Bool {
+        guard config.snippetExpansion, let snippet = snippets.first(where: { $0.keyword == keyword }) else { return false }
+        return requestInput(for: snippet)
+    }
+
     /// 入力された値を入れて、貼り付けやコピーをする。空の値があれば、その名前を返す。
     /// allowsEmpty なら、空の値は `?名前` にして進める。貼り付けるときは、最初の 1 つを消してカーソルを置く。
     @discardableResult

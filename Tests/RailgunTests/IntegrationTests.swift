@@ -128,9 +128,10 @@ import Testing
         let snippets = [
             ("gst", "git status"), ("ga", "git add {cursor}"), ("w", "x {cursor} y"), ("b", "bookmark"), ("gc!", "git commit --amend"),
             ("G", "| rg {cursor}"), ("N2", "2>/dev/null"), ("GH", "$(git fzf)"),
+            ("br", "git switch -c {?name}"), ("off", "x {?a=1} {?b} z"),
         ].map { Snippet(name: $0.0, text: $0.1, keyword: $0.0) }
         try ShellKeywords.text(for: snippets).write(to: file, atomically: true, encoding: .utf8)
-        let cases: [(key: String, line: String, expected: String)] = [
+        let commonCases: [(key: String, line: String, expected: String)] = [
             ("accept-line", "gst", "git status^ RUN"), ("accept-line", "ga", "git add ^"), ("accept-line", "w", "x ^ y"),
             ("accept-line", "gc!", "git commit --amend^ RUN"), ("accept-line", "foo", "foo^ RUN"), ("accept-line", "", "^ RUN"),
             ("accept-line", "git switch b", "git switch b^ RUN"), ("accept-line", "cd x && gst", "cd x && git status^ RUN"),
@@ -140,6 +141,12 @@ import Testing
             ("space", "gst", "git status ^"), ("space", "ga", "git add ^"), ("space", "ls G", "ls | rg ^"), ("space", "ls b", "ls b ^"),
             ("literal-space", "gst", "gst ^"), ("expand", "gst", "git status^"), ("expand", "foo", "foo^ RUN"),
         ]
+        // フォームを開けたら（ここでは br だけ）、入力行はそのまま残す。開けなければカーソルを置く
+        let formCases: [(key: String, line: String, expected: String)] = [
+            ("space", "br", "br^"), ("accept-line", "cd x && br", "cd x && br^"), ("expand", "br", "br^"), ("space", "ls br", "ls br ^"),
+            ("space", "off", "x 1 ^ z"), ("accept-line", "off", "x 1 ^ z"),
+        ]
+        let cases = commonCases + formCases
         let script = """
             source $1 || exit 1; shift
             zle() { case $1 in accept-line) run=' RUN';; self-insert) LBUFFER+=' ';; esac }
@@ -149,11 +156,15 @@ import Testing
               print -r -- "$LBUFFER^$RBUFFER$run"
             done
             """
+        let command = file.appendingPathExtension("sh")
+        defer { try? FileManager.default.removeItem(at: command) }
+        try "#!/bin/sh\n[ \"$1 $2\" = '--request-input br' ]\n".write(to: command, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: command.path)
         let widget = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../Resources/railgun.zsh")
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/bin/zsh")
         process.arguments = ["-f", "-c", script, "zsh", widget.standardizedFileURL.path] + cases.flatMap { [$0.key, $0.line] }
-        process.environment = ["RAILGUN_KEYWORDS": file.path, "LANG": "ja_JP.UTF-8"]
+        process.environment = ["RAILGUN_KEYWORDS": file.path, "RAILGUN_COMMAND": command.path, "LANG": "ja_JP.UTF-8"]
         let output = Pipe()
         process.standardOutput = output
         try process.run()
@@ -161,6 +172,14 @@ import Testing
         process.waitUntilExit()
         try #require(process.terminationStatus == 0 && lines.count == cases.count)
         for (line, test) in zip(lines, cases) { #expect(line == test.expected, "\(test.key): \(test.line)") }
+    }
+
+    @Test func inputRequestReachesListener() async {
+        let name = "railgun-test-\(UUID().uuidString)"
+        #expect(await !Task.detached { InputRequest.send("br", to: name) }.value)
+        InputRequest.listen(on: name) { $0 == "あ!" }
+        #expect(await Task.detached { InputRequest.send("あ!", to: name) }.value)
+        #expect(await !Task.detached { InputRequest.send("br", to: name) }.value)
     }
 
     nonisolated struct Key: Sendable {

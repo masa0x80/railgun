@@ -28,6 +28,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         reminders.reload()
         model.reloadFiles()
         Task { await model.rescan() }
+        InputRequest.listen { [weak self] keyword in
+            guard let self, !self.panel.isKeyWindow else { return false }
+            return self.model.requestInput(forKeyword: keyword)
+        }
 
         // 開いている間だけ、残り時間の表示と inline スクリプトを更新する
         let timer = Timer(timeInterval: 10, repeats: true) { [weak self] _ in

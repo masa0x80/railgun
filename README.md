@@ -120,7 +120,7 @@ pcall(dofile, "/Applications/Railgun.app/Contents/Resources/railgun.lua")
 
 | キー | zsh の入力行での動作 |
 | --- | --- |
-| `⏎` | 展開して実行（`{cursor}` や `{?名前}` があるものは展開だけ） |
+| `⏎` | 展開して実行（続きの入力が必要なものは展開だけ） |
 | `Space` | 展開して空白を入力 |
 | `⌃⏎` / `⌃M` | 展開だけ。キーワードでなければそのまま実行（`⌃M` は Rex のみ） |
 | `⇧Space` | 展開せずに空白を入力（Rex のみ。ほかのターミナルでは `⌃X` に続けて `Space`） |
@@ -130,7 +130,7 @@ pcall(dofile, "/Applications/Railgun.app/Contents/Resources/railgun.lua")
 - `| rg` や `>/dev/null`、`$(…)` のように、パイプ・リダイレクト・コマンド置換で始まるものは、引数の位置でも展開します。
 - 引用符やコメントの中では展開しません。`{date}` や `{clipboard}` のように、使うときまで内容が決まらないものも対象外です。
 - `rm` のように実在するコマンドと同じキーワードも展開します。元のコマンドを使うときは `⇧Space` で空白を入力します。
-- `{?名前}` は、初期値があればそれを入れ、なければ最初の 1 つの位置にカーソルを置きます。
+- `{?名前}` があれば、値の入力フォームを開きます。Railgun が起動していなければ、初期値を入れ、初期値のない最初の 1 つの位置にカーソルを置きます。
 
 <details>
 <summary>ほかのシェルから使う</summary>
@@ -138,9 +138,11 @@ pcall(dofile, "/Applications/Railgun.app/Contents/Resources/railgun.lua")
 Railgun は、キーワードの一覧を `~/Library/Application Support/Railgun/shell-keywords` に書き出します。1 件は次の 4 つの値で、それぞれの後に NUL が付きます。`snippetExpansion = false` にすると空になります。
 
 1. キーワード
-2. 展開してすぐ実行するなら `1`、続きを入力するものなら空
+2. 展開してすぐ実行するなら `1`、`{?名前}` があれば `?`、それ以外で続きを入力するものなら空
 3. カーソルの左側に入れる文字列
 4. カーソルの右側に入れる文字列
+
+`Railgun.app/Contents/MacOS/Railgun --request-input キーワード` を実行すると、値の入力フォームを開きます。開けなければ、終了コードが 1 になります。
 
 </details>
 
