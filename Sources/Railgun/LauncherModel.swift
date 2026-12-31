@@ -271,8 +271,14 @@ final class LauncherModel {
             let count = selectedItem?.actions.count ?? 0
             if count > 0 { actionSelection = (actionSelection + delta + count) % count }
         } else if !items.isEmpty {
-            selection = (selection + delta + items.count) % items.count
+            select((selection + delta + items.count) % items.count)
         }
+    }
+
+    /// 矢印キーやクリックで項目を選ぶ。
+    func select(_ index: Int) {
+        selection = index
+        focusFirstArgument()
     }
 
     /// 続きの画面がある項目なら進む。アプリやスクリプトは、うっかり起動しないよう対象にしない。

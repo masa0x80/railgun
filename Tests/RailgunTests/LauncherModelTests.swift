@@ -103,6 +103,26 @@ import Testing
         guard case .clipboard = model.screen else { Issue.record("確認画面が残っている"); return }
     }
 
+    @Test func focusesFirstArgumentOfChosenScript() async throws {
+        try await addScript("a.sh", "# title = \"zz1\"\n# arguments = [{ placeholder = \"A\" }, { placeholder = \"B\" }]\n")
+        try await addScript("b.sh", "# title = \"zz2\"\n# arguments = [{ placeholder = \"A\", choices = [\"x\", \"y\"] }]\n")
+        try await addScript("c.sh", "# title = \"zz3\"\n")
+        // 検索の途中で候補になっただけなら、検索欄のまま
+        model.query = "zz"
+        #expect(model.items.map(\.title) == ["zz1", "zz2", "zz3"] && model.focusedField == .query)
+        model.moveSelection(1)
+        #expect(model.selection == 1 && model.focusedField == .query)
+        model.moveSelection(1)
+        #expect(model.selection == 2 && model.focusedField == .query)
+        model.moveSelection(1)
+        #expect(model.selection == 0 && model.focusedField == .argument(0))
+        model.refresh()
+        #expect(model.focusedField == .argument(0))
+        model.query = "zz1"
+        model.select(0)
+        #expect(model.focusedField == .argument(0))
+    }
+
     @Test func createsEditsAndDeletesSnippets() throws {
         model.push(.snippets)
         model.push(.snippetForm(.init(snippet: Snippet(name: "", text: ""), isNew: true)))

@@ -225,7 +225,7 @@ private struct ItemListView: View {
                                 model.selection = index
                                 model.performAction(at: 0)
                             }
-                            .simultaneousGesture(TapGesture().onEnded { model.selection = index })
+                            .simultaneousGesture(TapGesture().onEnded { model.select(index) })
                     }
                 }
                 .padding(8)

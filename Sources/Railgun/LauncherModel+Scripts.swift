@@ -137,6 +137,12 @@ extension LauncherModel {
         focusedField = .query
     }
 
+    /// 引数のある項目を自分で選んだら、すぐ入力できるようにする。検索中に候補が変わっただけのときは呼ばない。
+    /// 選択肢の欄は矢印キーを使うので、そこから次の項目へ進めなくならないよう移らない。
+    func focusFirstArgument() {
+        if let first = selectedItem?.arguments.first, first.type != .dropdown { focusedField = .argument(0) }
+    }
+
     private func argumentValue(for id: String, _ arguments: [ScriptCommand.Argument], at index: Int) -> String {
         if let value = argumentValues[id]?[index] { return value }
         // 必須の選択肢は、最初のものを選んだ状態にする
