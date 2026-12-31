@@ -306,32 +306,39 @@ public struct SnippetRenderer {
 
 /// 入力された文字列の末尾がスニペットのキーワードと一致したかを調べる。
 public struct KeywordTracker {
-    private var buffer = ""
+    private var typed: [(character: Character, time: TimeInterval)] = []
     private static let capacity = 100
+    /// これ以上あいていれば、続けて入力した単語とはみなさない（秒）
+    private static let wordGap: TimeInterval = 0.3
 
     public init() {}
 
-    public mutating func reset() { buffer = "" }
+    public mutating func reset() { typed = [] }
 
-    public mutating func deleteBackward() { if !buffer.isEmpty { buffer.removeLast() } }
+    public mutating func deleteBackward() { _ = typed.popLast() }
 
-    public mutating func type(_ text: String) {
-        buffer += text
-        if buffer.count > Self.capacity { buffer = String(buffer.suffix(Self.capacity)) }
+    /// time は入力した時刻。間隔だけを使うので、基準はどこでもよい。
+    public mutating func type(_ text: String, at time: TimeInterval) {
+        typed += text.map { ($0, time) }
+        typed.removeFirst(max(0, typed.count - Self.capacity))
     }
 
     /// 末尾がキーワードと一致するスニペット。複数あれば、キーワードの長いものを選ぶ。
     public func match(in snippets: [Snippet]) -> Snippet? {
         snippets
-            .filter { snippet in
-                guard let keyword = snippet.keyword, !keyword.isEmpty, buffer.hasSuffix(keyword) else {
-                    return false
-                }
-                // 英数字で始まるキーワードは、単語の途中では展開しない
-                guard keyword.first!.isLetter || keyword.first!.isNumber else { return true }
-                guard let previous = buffer.dropLast(keyword.count).last else { return true }
-                return !(previous.isLetter || previous.isNumber)
-            }
+            .filter { $0.keyword.map(endsWith) ?? false }
             .max { ($0.keyword?.count ?? 0) < ($1.keyword?.count ?? 0) }
+    }
+
+    private func endsWith(_ keyword: String) -> Bool {
+        guard let first = keyword.first, typed.suffix(keyword.count).map(\.character) == Array(keyword) else { return false }
+        // 英数字で始まるキーワードは、単語の途中では展開しない
+        guard first.isLetter || first.isNumber else { return true }
+        let start = typed.count - keyword.count
+        guard start > 0 else { return true }
+        let previous = typed[start - 1]
+        // ページャーを閉じる q のように、文字として残らない操作のキーも届くので、間があいていれば無関係とみなす
+        return !(previous.character.isLetter || previous.character.isNumber)
+            || typed[start].time - previous.time >= Self.wordGap
     }
 }

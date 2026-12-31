@@ -20,9 +20,8 @@ final class Paster {
 
     /// スニペットを貼り付け、終わったら元のクリップボードに戻す。
     /// `deleting` は先に消す文字数（入力されたキーワードの長さ）。
-    /// `submits` なら、貼り付けた後に Enter も入力する。
     func pasteTemporarily(
-        _ output: SnippetRenderer.Output, deleting: Int = 0, submits: Bool = false, delay: Duration = .milliseconds(120)
+        _ output: SnippetRenderer.Output, deleting: Int = 0, delay: Duration = .milliseconds(120)
     ) {
         Task {
             // 連続して展開したとき、前回の復元前の内容を「元の内容」と誤認しないよう待つ
@@ -42,7 +41,6 @@ final class Paster {
                 // 貼り付け先がクリップボードを読み終えるまで待つ
                 try? await Task.sleep(for: .milliseconds(200))
                 for _ in 0..<min(output.cursorOffsetFromEnd, 5000) { press(123) }
-                if submits { press(36) }
                 try? await Task.sleep(for: .milliseconds(400))
                 guard pasteboard.changeCount == changeCount else { return }
                 pasteboard.clearContents()

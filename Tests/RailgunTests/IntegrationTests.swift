@@ -25,67 +25,81 @@ import Testing
         #expect(fired == 1)
     }
 
-    @Test func keyTapExpandsKeywordAndIgnoresOwnEvents() throws {
+    @Test func keyTapExpandsKeywordAndIgnoresOwnEvents() async throws {
         let expander = SnippetExpander()
         var expanded: [String] = []
         expander.snippets = { [Snippet(name: "sig", text: "x", keyword: ";s")] }
-        expander.onExpand = { expanded.append($0.name + ($1 ? "⏎" : "")) }
+        expander.onExpand = { expanded.append($0.name) }
+        let tap = expander.makeTap()
 
-        func send(_ text: String, keyCode: CGKeyCode = 0, flags: CGEventFlags = [], marked: Bool = false) throws {
-            let event = try #require(CGEvent(keyboardEventSource: nil, virtualKey: keyCode, keyDown: true))
-            event.flags = flags
-            let characters = Array(text.utf16)
-            event.keyboardSetUnicodeString(stringLength: characters.count, unicodeString: characters)
-            if marked { event.setIntegerValueField(.eventSourceUserData, value: Paster.eventMarker) }
-            let proxy = try #require(OpaquePointer(bitPattern: 1))
-            _ = snippetTapCallback(
-                proxy, type: .keyDown, event: event, context: Unmanaged.passUnretained(expander).toOpaque())
+        // 実際と同じように、メインとは別のスレッドから続けて届ける。戻り値は、他のアプリに渡さなかったか
+        func send(_ keys: Key...) async -> [Bool] {
+            await Task.detached { keys.map { $0.send(to: tap) } }.value
         }
-        try send(";", marked: true)
-        try send("s")
-        #expect(expanded.isEmpty)
+        let keyword = (Key(text: ";"), Key(text: "s"))
+        let controlReturn = Key(keyCode: 36, flags: .maskControl)
+        let returnUp = Key(keyCode: 36, isDown: false)
         // 日本語入力がオンの環境では、仕様どおり展開されない
         let source = TISCopyCurrentKeyboardInputSource().takeRetainedValue()
         let pointer = TISGetInputSourceProperty(source, kTISPropertyInputSourceIsASCIICapable)
         let isASCII = pointer.map { CFBooleanGetValue(Unmanaged<CFBoolean>.fromOpaque($0).takeUnretainedValue()) } ?? true
-        try send(";")
-        try send("s")
-        // キーワードだけでは展開せず、⌃⏎ か ⌃⇧⏎ を待つ
-        #expect(expanded.isEmpty && (expander.pending != nil) == isASCII)
-        // 展開のキーだけを受け取り、押し続けた分と離した分も他のアプリに渡さない
-        func trigger(_ flags: CGEventFlags, isDown: Bool = true, isRepeat: Bool = false, marked: Bool = false) throws -> Bool {
-            let event = try #require(CGEvent(keyboardEventSource: nil, virtualKey: 36, keyDown: isDown))
-            event.flags = flags
-            event.setIntegerValueField(.keyboardEventAutorepeat, value: isRepeat ? 1 : 0)
-            if marked { event.setIntegerValueField(.eventSourceUserData, value: Paster.eventMarker) }
-            let proxy = try #require(OpaquePointer(bitPattern: 1))
-            return snippetTriggerCallback(
-                proxy, type: isDown ? .keyDown : .keyUp, event: event,
-                context: Unmanaged.passUnretained(expander).toOpaque()) == nil
-        }
-        #expect(try !trigger([]) && !trigger(.maskShift) && !trigger(.maskControl, marked: true))
+
+        // キーワードだけでは展開しない。自分で送ったキーは数えない
+        #expect(await send(keyword.0, keyword.1) == [false, false] && expanded.isEmpty)
+        #expect(await send(Key(keyCode: 36), Key(text: ";", isMarked: true), keyword.1, controlReturn) == [false, false, false, false])
         #expect(expanded.isEmpty)
-        #expect(try trigger(.maskControl) == isASCII)
-        #expect(try trigger(.maskControl, isRepeat: true) == isASCII)
-        #expect(try !trigger([], marked: true))
-        #expect(try trigger(.maskControl, isDown: false) == isASCII)
+
+        // 押し続けた分と離した分も、他のアプリに渡さない
+        #expect(await send(
+            keyword.0, keyword.1, controlReturn, Key(keyCode: 36, flags: .maskControl, isRepeat: true),
+            Key(keyCode: 36, isMarked: true), returnUp) == [false, false, isASCII, isASCII, false, isASCII])
+        #expect(expanded == (isASCII ? ["sig"] : []))
         // キーワードの直後でなければ、他のアプリの ⌃⏎ を奪わない
-        #expect(try !trigger(.maskControl) && !trigger(.maskControl, isRepeat: true) && !trigger(.maskControl, isDown: false))
-        #expect(expanded == (isASCII ? ["sig⏎"] : []) && expander.pending == nil)
-        for flags in [[.maskControl, .maskShift], [.maskCommand, .maskShift]] as [CGEventFlags] {
-            expanded = []
-            try send(";")
-            try send("s")
-            #expect(try trigger(flags) == isASCII)
-            #expect(expanded == (isASCII ? ["sig"] : []))
-            #expect(try trigger([], isDown: false) == isASCII)
+        #expect(await send(controlReturn, returnUp) == [false, false])
+
+        // ⌃M も同じ。⇧ を付けたものは使わない
+        expanded = []
+        let mUp = Key(keyCode: 46, isDown: false)
+        #expect(await send(keyword.0, keyword.1, Key(keyCode: 46, flags: .maskControl), mUp) == [false, false, isASCII, isASCII])
+        #expect(expanded == (isASCII ? ["sig"] : []))
+        #expect(await send(Key(keyCode: 46, flags: .maskControl), mUp) == [false, false])
+        for keyCode in [36, 46] as [CGKeyCode] {
+            for flags in [[.maskControl, .maskShift], [.maskCommand, .maskShift]] as [CGEventFlags] {
+                #expect(await send(keyword.0, keyword.1, Key(keyCode: keyCode, flags: flags)).last == false)
+            }
         }
+
+        // メインスレッドが忙しい間に速く入力しても、取りこぼさない
+        expanded = []
+        let fast = Task.detached { [keyword.0, keyword.1, controlReturn, returnUp].map { $0.send(to: tap) } }
+        usleep(200_000)
+        #expect(await fast.value == [false, false, isASCII, isASCII] && expanded == (isASCII ? ["sig"] : []))
+
         // 続けて別の文字や改行を入力したら、取りやめる
-        for (text, keyCode) in [("x", 0), ("\r", 36)] as [(String, CGKeyCode)] {
-            try send(";")
-            try send("s")
-            try send(text, keyCode: keyCode)
-            #expect(expander.pending == nil)
+        expanded = []
+        for key in [Key(text: "x"), Key(keyCode: 36), Key(keyCode: 123)] {
+            #expect(await send(keyword.0, keyword.1, key, controlReturn).allSatisfy { !$0 })
+        }
+        #expect(await send(keyword.0, Key(text: "x"), Key(keyCode: 51), keyword.1, controlReturn).last == isASCII)
+        #expect(expanded == (isASCII ? ["sig"] : []))
+    }
+
+    nonisolated struct Key: Sendable {
+        var text = ""
+        var keyCode: CGKeyCode = 0
+        var flags: CGEventFlags = []
+        var isDown = true
+        var isRepeat = false
+        var isMarked = false
+
+        func send(to tap: KeyTap) -> Bool {
+            guard let event = CGEvent(keyboardEventSource: nil, virtualKey: keyCode, keyDown: isDown) else { return false }
+            event.flags = flags
+            let characters = Array(text.utf16)
+            if !characters.isEmpty { event.keyboardSetUnicodeString(stringLength: characters.count, unicodeString: characters) }
+            event.setIntegerValueField(.keyboardEventAutorepeat, value: isRepeat ? 1 : 0)
+            if isMarked { event.setIntegerValueField(.eventSourceUserData, value: Paster.eventMarker) }
+            return tap.handle(isDown ? .keyDown : .keyUp, event)
         }
     }
 

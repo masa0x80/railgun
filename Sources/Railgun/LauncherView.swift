@@ -717,7 +717,7 @@ private struct SnippetFormView: View {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 12) {
                     TextField("名前", text: $draft.snippet.name).focused($isNameFocused)
-                    TextField("キーワード（任意、⌃⏎ か ⌃⇧⏎ で展開）", text: keyword).frame(width: 260)
+                    TextField("キーワード（任意、⌃⏎ で展開）", text: keyword).frame(width: 260)
                 }
                 .textFieldStyle(.roundedBorder)
                 .controlSize(.large)

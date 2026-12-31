@@ -347,9 +347,16 @@ private func temporaryDirectory() throws -> URL {
     @Test func tracksKeywords() {
         let snippets = [Snippet(name: "a", text: "", keyword: ";ad"), Snippet(name: "b", text: "", keyword: "sig")]
         func type(_ text: String) -> String? {
+            // 0.1 秒間隔で入力し、「…」では 0.4 秒あける
             var tracker = KeywordTracker()
+            var time = 0.0
             for character in text {
-                if character == "⌫" { tracker.deleteBackward() } else { tracker.type(String(character)) }
+                time += character == "…" ? 0.3 : 0.1
+                switch character {
+                case "…": break
+                case "⌫": tracker.deleteBackward()
+                default: tracker.type(String(character), at: time)
+                }
             }
             return tracker.match(in: snippets)?.name
         }
@@ -358,7 +365,10 @@ private func temporaryDirectory() throws -> URL {
         #expect(type(";adx") == nil && type(";ad ") == nil)
         #expect(type("sig") == "b")
         #expect(type("my sig") == "b")
-        #expect(type("design") == nil)
+        #expect(type("design") == nil && type("asig") == nil)
+        // ページャーを q で閉じた後など、間をあけて入力したものは単語の始まりとみなす
+        #expect(type("q…sig") == "b" && type("qs…ig") == nil && type("q…asig") == nil)
+        #expect(type(String(repeating: "a", count: 200) + " sig") == "b")
     }
 }
 
