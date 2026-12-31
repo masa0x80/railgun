@@ -656,6 +656,22 @@ private func temporaryDirectory() throws -> URL {
         """)
     }
 
+    @Test func resolvesSnippetFiles() throws {
+        let root = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let paths = AppPaths(config: root, data: root)
+        var config = Config()
+        #expect(config.snippetFileURLs(in: paths) == [paths.snippetsFile])
+        #expect(try !TOMLFile.text(for: config).contains("snippetFiles"))
+        config.snippetFiles = []
+        #expect(config.snippetFileURLs(in: paths) == [paths.snippetsFile])
+        try "".write(to: paths.snippetsFile, atomically: true, encoding: .utf8)
+        try FileManager.default.createSymbolicLink(at: root.appendingPathComponent("link.toml"), withDestinationURL: paths.snippetsFile)
+        config = try TOMLFile.decode(Config.self, from: "snippetFiles = ['snippets.toml', 'link.toml', '~/a.toml', '/b/../c.toml']")
+        #expect(config.snippetFileURLs(in: paths).map(\.path)
+            == [paths.snippetsFile.standardizedFileURL.path, NSHomeDirectory() + "/a.toml", "/c.toml"])
+    }
+
     @Test func updatesOtherStyles() throws {
         // 見出しで書いた項目
         #expect(try update("[shortcuts.a]\nalias = \"a\" # x\n\n[shortcuts.b]\nalias = \"b\"") { config in

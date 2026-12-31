@@ -712,6 +712,10 @@ private struct SnippetFormView: View {
         Binding(get: { draft.snippet.keyword ?? "" }, set: { draft.snippet.keyword = $0 })
     }
 
+    private var file: Binding<URL> {
+        Binding(get: { draft.file ?? model.snippetSources[0].file }, set: { draft.file = $0 })
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 10) {
@@ -721,8 +725,18 @@ private struct SnippetFormView: View {
                 }
                 .textFieldStyle(.roundedBorder)
                 .controlSize(.large)
-                TextField("タグ（任意、「,」区切り。例: git, 作業）", text: $draft.tagText)
-                .textFieldStyle(.roundedBorder)
+                HStack(spacing: 12) {
+                    TextField("タグ（任意、「,」区切り。例: git, 作業）", text: $draft.tagText)
+                        .textFieldStyle(.roundedBorder)
+                    if draft.isNew, model.snippetSources.count > 1 {
+                        Picker("保存先", selection: file) {
+                            ForEach(model.snippetSources.map(\.file), id: \.self) { file in
+                                Text(model.snippetFileTitle(file)).tag(file)
+                            }
+                        }
+                        .frame(width: 260)
+                    }
+                }
                 .controlSize(.large)
                 TextEditor(text: $draft.snippet.text)
                     .font(.system(size: 13, design: .monospaced))

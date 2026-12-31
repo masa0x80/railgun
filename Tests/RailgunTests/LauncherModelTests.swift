@@ -330,6 +330,60 @@ import Testing
         #expect(model.stack.count == 1)
     }
 
+    @Test func usesMultipleSnippetFiles() throws {
+        let files = ["snippets.toml", "work.toml"].map { model.paths.config.appendingPathComponent($0) }
+        func write(_ text: String, to index: Int) throws { try text.write(to: files[index], atomically: true, encoding: .utf8) }
+        func read(_ index: Int) throws -> String { try String(contentsOf: files[index], encoding: .utf8) }
+        try write("a = '1'\nk1 = { keyword = 'k', text = 'first' }\n", to: 0)
+        try write("# 仕事\nb = '2'\nk2 = { keyword = 'k', text = 'second' }\n", to: 1)
+        #expect(model.reloadFiles() && model.snippets.map(\.name) == ["a", "k1"])
+        // 最初に作る設定には、既定のファイルのパスを書いておく
+        #expect(model.config.snippetFiles == [files[0].path])
+        model.updateConfig { $0.snippetFiles?.append(files[1].path) }
+        #expect(model.snippets.map(\.name) == ["a", "k1", "b", "k2"] && messages.isEmpty)
+        #expect(model.snippetSources.map { model.snippetFileTitle($0.file) } == ["snippets.toml", "work.toml"])
+        #expect(model.snippetFileTitle(URL(fileURLWithPath: NSHomeDirectory() + "/w/a.toml")) == "~/w/a.toml")
+        // 同じキーワードなら、先に書いたファイルを優先する
+        var tracker = KeywordTracker()
+        tracker.type("k", at: 0)
+        #expect(tracker.match(in: model.snippets)?.name == "k1")
+
+        // 編集と削除は、書かれているファイルだけに反映する
+        var edited = model.snippets[2]
+        edited.text = "3"
+        model.saveSnippet(.init(snippet: edited, isNew: false))
+        #expect(try read(1).hasPrefix("# 仕事\nb = \"3\"\n") && read(0).hasPrefix("a = '1'\n"))
+        // 新しく作るときは最初のファイルに保存し、選べばほかのファイルにも保存できる。名前はファイルごとに区別する
+        model.saveSnippet(.init(snippet: Snippet(name: "c", text: "4"), isNew: true))
+        var draft = LauncherModel.SnippetDraft(snippet: Snippet(name: "a", text: "5"), isNew: true)
+        model.saveSnippet(draft)
+        #expect(messages.popLast()?.isError == true)
+        draft.file = files[1]
+        model.saveSnippet(draft)
+        #expect(try read(0).hasSuffix("c = \"4\"\n") && read(1).hasSuffix("a = \"5\"\n") && messages.isEmpty)
+        model.present(.snippets)
+        model.query = "k2"
+        model.performAction(at: model.selectedItem!.actions.count - 1)
+        model.submit()
+        #expect(try !read(1).contains("k2") && read(0).contains("k1") && model.snippets.count == 5)
+
+        // 1 つが壊れていても残りは使え、壊れたファイルには書き込まない
+        try write("[broken", to: 1)
+        try write("z = '1'\n", to: 0)
+        #expect(!model.reloadFiles() && messages.popLast()?.text.hasPrefix("work.toml") == true)
+        #expect(model.snippets.map(\.name) == ["z", "b", "a"])
+        model.saveSnippet(draft)
+        #expect(try read(1) == "[broken")
+        try FileManager.default.removeItem(at: files[1])
+        messages = []
+        #expect(!model.reloadFiles() && messages.map(\.text) == ["work.toml が見つかりません"] && model.snippets.map(\.name) == ["z"])
+        // 既定のファイルは、最初のスニペットを保存するまでなくてもよい。省略しても既定のファイルを使う
+        try FileManager.default.removeItem(at: files[0])
+        messages = []
+        model.updateConfig { $0.snippetFiles = nil }
+        #expect(messages.isEmpty && model.snippetSources.map(\.file.lastPathComponent) == ["snippets.toml"])
+    }
+
     @Test func neverOverwritesBrokenSnippetsFile() throws {
         try "[broken".write(to: model.paths.snippetsFile, atomically: true, encoding: .utf8)
         #expect(!model.reloadFiles())
@@ -1084,6 +1138,12 @@ import Testing
         try await capture("snippets-tagged")
         model.push(.snippetForm(.init(snippet: model.snippets[0], isNew: false)))
         try await capture("snippet-form")
+        model.pop()
+        try await capture("snippets")
+        model.snippetSources.append((URL(fileURLWithPath: NSHomeDirectory() + "/work/snippets.toml"), []))
+        model.push(.snippetForm(.init(snippet: Snippet(name: "", text: ""), isNew: true)))
+        try await capture("snippet-form-new")
+        model.snippetSources.removeLast()
         model.openInput(
             for: Snippet(name: "リモートを追加", text: "git remote add {?remote_name=origin} {?remote_url}"), purpose: .paste(deleting: 0))
         try await capture("snippet-input")

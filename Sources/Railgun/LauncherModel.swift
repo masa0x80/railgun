@@ -86,12 +86,14 @@ final class LauncherModel {
 
     @ObservationIgnored let paths: AppPaths
     @ObservationIgnored private(set) var config = Config()
-    @ObservationIgnored var snippets: [Snippet] = [] {
+    /// スニペットのファイルと、その中身
+    @ObservationIgnored var snippetSources: [(file: URL, snippets: [Snippet])] = [] {
         didSet {
             if let snippetTag, !snippets.contains(where: { $0.tags.contains(snippetTag) }) { self.snippetTag = nil }
             if !snippets.contains(where: { $0.keyword != nil }) { showsKeywordsOnly = false }
         }
     }
+    var snippets: [Snippet] { snippetSources.flatMap(\.snippets) }
     /// 読み込めなかったスクリプトと、その理由
     @ObservationIgnored private var scriptProblems: [String] = []
     @ObservationIgnored private var usage: Usage
@@ -161,6 +163,7 @@ final class LauncherModel {
             } else {
                 config = Config()
                 config.scriptDirectories = [(paths.scripts.path as NSString).abbreviatingWithTildeInPath]
+                config.snippetFiles = [(paths.snippetsFile.path as NSString).abbreviatingWithTildeInPath]
                 try TOMLFile.write(config, to: paths.configFile)
                 try FileManager.default.createDirectory(at: paths.scripts, withIntermediateDirectories: true)
             }
@@ -168,12 +171,7 @@ final class LauncherModel {
             succeeded = false
             notify("config.toml を読み込めません: \(Self.describe(error))", true)
         }
-        do {
-            snippets = try SnippetFile.read(from: paths.snippetsFile).inheritingIDs(from: snippets)
-        } catch {
-            succeeded = false
-            notify("snippets.toml を読み込めません: \(Self.describe(error))", true)
-        }
+        if !reloadSnippets() { succeeded = false }
         clipboard.maxItems = config.clipboard.maxItems
         clipboard.maxAge = TimeInterval(config.clipboard.maxDays) * 86400
         clipboard.prune()

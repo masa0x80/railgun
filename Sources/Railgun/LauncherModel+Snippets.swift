@@ -9,6 +9,8 @@ extension LauncherModel {
         var isNew: Bool
         /// 「,」で区切って入力するタグ
         var tagText: String
+        /// 保存先。nil なら、いま書かれているファイルか最初のファイル
+        var file: URL?
 
         init(snippet: Snippet, isNew: Bool) {
             self.snippet = snippet
@@ -83,7 +85,7 @@ extension LauncherModel {
                 ItemAction("新規作成", key: "n") { [self] in editSnippet(nil) },
                 ItemAction("削除", key: "d", isDestructive: true) { [self] in
                     push(.confirmation(.init(message: "「\(snippet.name)」を削除しますか？", confirmTitle: "削除") { [self] in
-                        updateSnippets { $0.removeAll { $0.id == snippet.id } }
+                        updateSnippets(in: file(of: snippet)) { $0.removeAll { $0.id == snippet.id } }
                     }))
                 },
             ])
@@ -253,7 +255,11 @@ extension LauncherModel {
     }
 
     func editSnippet(_ snippet: Snippet?) {
-        push(.snippetForm(.init(snippet: snippet ?? Snippet(name: "", text: "", tags: snippetTag.map { [$0] } ?? []), isNew: snippet == nil)))
+        var draft = SnippetDraft(
+            snippet: snippet ?? Snippet(name: "", text: "", tags: snippetTag.map { [$0] } ?? []), isNew: snippet == nil)
+        // 編集中にファイルが読み直されても、元のファイルに保存する
+        if let snippet { draft.file = file(of: snippet) }
+        push(.snippetForm(draft))
     }
 
     func saveSnippet(_ draft: SnippetDraft) {
@@ -266,7 +272,10 @@ extension LauncherModel {
             notify("名前と本文を入力してください", true)
             return
         }
-        if snippets.contains(where: { $0.id != snippet.id && $0.name == snippet.name }) {
+        let file = draft.file ?? file(of: snippet)
+        // 名前はファイルごとに区別する。キーワードはどのファイルのものか選べないので、全体で重ならないようにする
+        let siblings = snippetSources.first { $0.file == file }?.snippets ?? []
+        if siblings.contains(where: { $0.id != snippet.id && $0.name == snippet.name }) {
             notify("「\(snippet.name)」という名前のスニペットがすでにあります", true)
             return
         }
@@ -274,7 +283,7 @@ extension LauncherModel {
             notify("キーワードは「\(other.name)」で使われています", true)
             return
         }
-        let saved = updateSnippets { snippets in
+        let saved = updateSnippets(in: file) { snippets in
             if let index = snippets.firstIndex(where: { $0.id == snippet.id }) {
                 snippets[index] = snippet
             } else {
@@ -284,13 +293,47 @@ extension LauncherModel {
         if saved { pop() }
     }
 
+    /// スニペットが書かれているファイル。見つからなければ最初のファイル。
+    private func file(of snippet: Snippet?) -> URL {
+        snippetSources.first { source in source.snippets.contains { $0.id == snippet?.id } }?.file
+            ?? snippetSources.first?.file ?? paths.snippetsFile
+    }
+
+    /// 設定フォルダーの中なら名前だけ、それ以外はパスで表す。
+    func snippetFileTitle(_ file: URL) -> String {
+        file.deletingLastPathComponent().path == paths.config.standardizedFileURL.path
+            ? file.lastPathComponent : (file.path as NSString).abbreviatingWithTildeInPath
+    }
+
+    /// 設定に書かれたファイルをすべて読み直す。読み込めないものがあっても、残りは使えるようにする。
+    func reloadSnippets() -> Bool {
+        var problems: [String] = []
+        snippetSources = config.snippetFileURLs(in: paths).map { file in
+            let previous = snippetSources.first { $0.file == file }?.snippets ?? []
+            // 既定のファイルは、最初のスニペットを保存するまで存在しない
+            if file.path != paths.snippetsFile.standardizedFileURL.path, !FileManager.default.fileExists(atPath: file.path) {
+                problems.append("\(file.lastPathComponent) が見つかりません")
+            }
+            do {
+                return (file, try SnippetFile.read(from: file).inheritingIDs(from: previous))
+            } catch {
+                problems.append("\(file.lastPathComponent) を読み込めません: \(Self.describe(error))")
+                return (file, previous)
+            }
+        }
+        guard let first = problems.first else { return true }
+        notify(problems.count == 1 ? first : "\(first)（ほか \(problems.count - 1) 件）", true)
+        return false
+    }
+
     /// ファイルを直接編集した内容を失わないよう、読み直してから変更する。壊れていれば書き込まない。
     @discardableResult
-    private func updateSnippets(_ change: (inout [Snippet]) -> Void) -> Bool {
+    private func updateSnippets(in file: URL, _ change: (inout [Snippet]) -> Void) -> Bool {
+        guard let index = snippetSources.firstIndex(where: { $0.file == file }) else { return false }
         do {
-            snippets = try SnippetFile.update(paths.snippetsFile, current: snippets, change)
+            snippetSources[index].snippets = try SnippetFile.update(file, current: snippetSources[index].snippets, change)
         } catch {
-            notify("snippets.toml を更新できません: \(Self.describe(error))", true)
+            notify("\(file.lastPathComponent) を更新できません: \(Self.describe(error))", true)
             return false
         }
         refresh()

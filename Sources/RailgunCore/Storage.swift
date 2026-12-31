@@ -166,6 +166,8 @@ public struct Config: Equatable, Sendable, Codable {
     /// 項目の ID（例: command:clipboard、app:/Applications/Safari.app）ごとの設定
     public var shortcuts: [String: Shortcut] = [:]
     public var scriptDirectories = ["~/.config/railgun/scripts"]
+    /// スニペットを読み込むファイル。先に書いたものを優先する。nil なら snippets.toml だけを使う
+    public var snippetFiles: [String]?
     public var clipboard = Clipboard()
     /// キーワードに続けて ⌃⏎ などを押したときに展開するか
     public var snippetExpansion = true
@@ -177,6 +179,7 @@ public struct Config: Equatable, Sendable, Codable {
         hotkeys = try c.decodeIfPresent(Hotkeys.self, forKey: .hotkeys) ?? hotkeys
         shortcuts = try c.decodeIfPresent([String: Shortcut].self, forKey: .shortcuts) ?? shortcuts
         scriptDirectories = try c.decodeIfPresent([String].self, forKey: .scriptDirectories) ?? scriptDirectories
+        snippetFiles = try c.decodeIfPresent([String].self, forKey: .snippetFiles)
         clipboard = try c.decodeIfPresent(Clipboard.self, forKey: .clipboard) ?? clipboard
         snippetExpansion = try c.decodeIfPresent(Bool.self, forKey: .snippetExpansion) ?? snippetExpansion
     }
@@ -185,6 +188,16 @@ public struct Config: Equatable, Sendable, Codable {
 
     public static func directoryURL(_ path: String) -> URL {
         URL(fileURLWithPath: (path as NSString).expandingTildeInPath, isDirectory: true).standardizedFileURL
+    }
+
+    /// 相対パスは設定フォルダーから探す。同じファイルを二重に読まないよう、リンク先が同じものは 1 つにまとめる。
+    public func snippetFileURLs(in paths: AppPaths) -> [URL] {
+        guard let snippetFiles, !snippetFiles.isEmpty else { return [paths.snippetsFile] }
+        let base = URL(fileURLWithPath: paths.config.path, isDirectory: true)
+        var seen: Set<String> = []
+        return snippetFiles
+            .map { URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath, relativeTo: base).standardizedFileURL }
+            .filter { seen.insert($0.resolvingSymlinksInPath().path).inserted }
     }
 
     /// 登録済みのフォルダーは重複させない。

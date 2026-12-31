@@ -100,6 +100,8 @@ open "https://translate.google.com/?text=$1&tl=${2:-ja}"
 "記法の説明" = '日付は \{date\} と書きます。'
 ```
 
+ファイルを分けるときは、`config.toml` の `snippetFiles` にパスを並べます。画面で編集や削除をすると、そのスニペットが書かれているファイルに反映します。新しく作るときは保存先を選べます。同じキーワードが複数のファイルにあれば、先に書いたファイルのものを展開します。
+
 ## 権限
 
 | 権限 | 用途 |
@@ -117,6 +119,7 @@ open "https://translate.google.com/?text=$1&tl=${2:-ja}"
 
 ```toml
 scriptDirectories = ["~/.config/railgun/scripts", "~/dotfiles/scripts"]
+snippetFiles = ["~/.config/railgun/snippets.toml", "~/work/snippets.toml"]
 snippetExpansion = true  # キーワードに続けて ⌃⏎ などで展開する
 
 [hotkeys]
