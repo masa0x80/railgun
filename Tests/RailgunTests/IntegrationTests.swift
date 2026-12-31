@@ -23,6 +23,13 @@ import Testing
             MemoryLayout<EventHotKeyID>.size, &id)
         SendEventToEventTarget(event, GetApplicationEventTarget())
         #expect(fired == 1)
+
+        // 後から作った別の HotkeyCenter があっても、登録した側に届く
+        let other = HotkeyCenter(signature: 0x5445_5354)
+        defer { other.unregisterAll() }
+        try #require(other.register(try #require(Hotkey("cmd+ctrl+option+shift+f11"))) { fired += 100 })
+        SendEventToEventTarget(event, GetApplicationEventTarget())
+        #expect(fired == 2)
     }
 
     @Test func keyTapExpandsKeywordAndIgnoresOwnEvents() throws {
@@ -31,9 +38,9 @@ import Testing
         expander.snippets = { [Snippet(name: "sig", text: "x", keyword: ";s")] }
         expander.onExpand = { expanded.append($0.name) }
 
-        func send(_ text: String, marked: Bool = false) throws {
-            let event = try #require(CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: true))
-            event.flags = []
+        func send(_ text: String, keyCode: CGKeyCode = 0, flags: CGEventFlags = [], marked: Bool = false) throws {
+            let event = try #require(CGEvent(keyboardEventSource: nil, virtualKey: keyCode, keyDown: true))
+            event.flags = flags
             let characters = Array(text.utf16)
             event.keyboardSetUnicodeString(stringLength: characters.count, unicodeString: characters)
             if marked { event.setIntegerValueField(.eventSourceUserData, value: Paster.eventMarker) }
@@ -50,7 +57,20 @@ import Testing
         let isASCII = pointer.map { CFBooleanGetValue(Unmanaged<CFBoolean>.fromOpaque($0).takeUnretainedValue()) } ?? true
         try send(";")
         try send("s")
-        #expect(expanded == (isASCII ? ["sig"] : []))
+        // キーワードだけでは展開せず、⌃⏎ を待つ
+        #expect(expanded.isEmpty && (expander.pending != nil) == isASCII)
+        try send("\r", keyCode: 36, flags: .maskControl)
+        #expect((expander.pending != nil) == isASCII)
+        expander.expand()
+        expander.expand()
+        #expect(expanded == (isASCII ? ["sig"] : []) && expander.pending == nil)
+        // 続けて別の文字や改行を入力したら、取りやめる
+        for (text, keyCode) in [("x", 0), ("\r", 36)] as [(String, CGKeyCode)] {
+            try send(";")
+            try send("s")
+            try send(text, keyCode: keyCode)
+            #expect(expander.pending == nil)
+        }
     }
 
     @Test func reopeningSelectsPreviousInput() async throws {
@@ -159,6 +179,16 @@ import Testing
         try await wait { editor()?.string == "args" }
         #expect(editor()?.string == "args")
 
+        // スニペットの選択式の欄から文字の欄へ移ると、すぐに入力できる
+        model.openInput(for: Snippet(name: "", text: "{?m=GET|POST} {?url}"), purpose: .copy)
+        try await wait { editor() == nil }
+        #expect(editor() == nil)
+        try press(36)
+        try await wait { editor() != nil }
+        try #require(editor()).insertText("a.com", replacementRange: NSRange(location: NSNotFound, length: 0))
+        try await wait { model.snippetValues["url"] == "a.com" }
+        #expect(model.snippetValues == ["m": "GET", "url": "a.com"])
+
         // 予定などのフォームでも、⌃I で次の欄へ移る
         model.push(.snippetForm(.init(snippet: Snippet(name: "名前", text: "本文", keyword: ";k"), isNew: false)))
         try await wait { editor()?.string == "名前" }
@@ -189,6 +219,7 @@ import Testing
         #expect(model.selection == 1)
         #expect(try press(35, "p", .control))
         #expect(model.selection == 0)
+        #expect(try !press(40, "k", .command) && !model.isShowingActions)
         #expect(try press(31, "o", .command))
         #expect(model.isShowingActions)
         #expect(try press(53))
@@ -198,12 +229,48 @@ import Testing
         guard case .clipboard = model.screen else { Issue.record("クリップボード画面でない"); return }
         #expect(try press(51))
         #expect(model.stack.count == 1)
+        #expect(try !press(17, "t", .command) && !press(40, "k", .control))
+        model.present(.snippets)
+        #expect(try press(17, "t", .command))
+        guard case .snippetTags = model.screen else { Issue.record("タグの画面でない"); return }
+        #expect(try press(17, "t", .command))
+        try #"sig = { keyword = ";s", tags = ["git"], text = "x" }"#
+            .write(to: model.paths.snippetsFile, atomically: true, encoding: .utf8)
+        #expect(model.reloadFiles())
+        #expect(try press(40, "k", .command) && model.showsKeywordsOnly && !model.isShowingActions)
+        #expect(try press(40, "k", .command) && !model.showsKeywordsOnly)
+        #expect(try press(31, "o", .command) && model.isShowingActions)
+        #expect(try press(31, "o", .command) && !model.isShowingActions && !model.showsKeywordsOnly)
+        model.snippetTag = "git"
+        #expect(try press(51))
+        #expect(model.snippetTag == nil && model.stack.count == 2)
+        #expect(try press(51))
+        #expect(model.stack.count == 1)
 
         // 一覧の ⌃I は、Tab と同じように続きの画面を開く
         model.present(.root)
         model.selection = 0
         #expect(try press(34, "i", .control))
         #expect(model.stack.count == 2)
+        model.pop()
+
+        // 選択式の欄は矢印で切り替え、⏎ と Tab で移る
+        model.openInput(for: Snippet(name: "", text: "{?m=GET|POST|PUT} {?url}"), purpose: .copy)
+        #expect(try press(125, "", [.function, .numericPad]))
+        #expect(model.snippetValues["m"] == "POST")
+        #expect(try press(126) && press(123))
+        #expect(model.snippetValues["m"] == "PUT")
+        #expect(try press(36))
+        #expect(model.focusedPlaceholder == "url")
+        #expect(try !press(125) && !press(36))
+        #expect(try press(48) && model.focusedPlaceholder == "m")
+        #expect(try press(48, "", .shift) && model.focusedPlaceholder == "url")
+        #expect(try press(34, "i", .control) && model.focusedPlaceholder == "m")
+        #expect(try press(34, "I", [.control, .shift]) && model.focusedPlaceholder == "url")
+        #expect(try press(31, "o", .control) && model.focusedPlaceholder == "m")
+        #expect(try press(31, "o", .control) && model.focusedPlaceholder == "url")
+        model.advanceSnippetInput()
+        guard case .snippetInput = model.screen else { Issue.record("空のまま確定した"); return }
         model.pop()
 
         #expect(try press(53))

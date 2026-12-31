@@ -158,6 +158,178 @@ import Testing
         #expect(model.snippets.isEmpty)
     }
 
+    @Test func filtersSnippetsByTag() throws {
+        try """
+        "Show status" = { tags = ["git"], text = "git status -sb" }
+        Push = { tags = ["git", "remote"], text = "git push" }
+        Prune = { tags = ["docker"], text = "docker system prune" }
+        Mail = "push the button"
+        """.write(to: model.paths.snippetsFile, atomically: true, encoding: .utf8)
+        #expect(!model.toggleSnippetTags())
+        #expect(model.reloadFiles())
+        model.present(.snippets)
+        var titles: [String] { model.items.map(\.title) }
+        #expect(titles == ["Mail", "Prune", "Push", "Show status"])
+        // 名前に一致したものを、本文だけのものより先に出す
+        model.query = "push"
+        #expect(titles == ["Push", "Mail"])
+        model.query = "docker prune"
+        #expect(titles == ["Prune"])
+
+        // タグだけに一致したものは、名前より後、本文より先に出す
+        try """
+        "git の使い方" = "help"
+        Status = { tags = ["git"], text = "st" }
+        Alias = "git config"
+        """.write(to: model.paths.snippetsFile, atomically: true, encoding: .utf8)
+        let original = model.snippets
+        #expect(model.reloadFiles())
+        model.query = "git"
+        #expect(titles == ["git の使い方", "Status", "Alias"])
+        for query in ["#git", "＃GIT", "#git stat", "stat #gi"] {
+            model.query = query
+            #expect(titles == ["Status"])
+        }
+        try original.map { snippet in
+            "\"\(snippet.name)\" = { tags = [\(snippet.tags.map { "\"\($0)\"" }.joined(separator: ","))], text = \"\(snippet.text)\" }\n"
+        }.joined().write(to: model.paths.snippetsFile, atomically: true, encoding: .utf8)
+        #expect(model.reloadFiles())
+
+        // タグを選んでも、入力していた語は残る
+        model.query = "push"
+        #expect(model.toggleSnippetTags())
+        #expect(titles == ["docker", "git", "remote"] && model.items.map(\.accessory) == ["1 件", "2 件", "1 件"])
+        model.query = "git"
+        model.submit()
+        #expect(model.snippetTag == "git" && model.query == "push" && titles == ["Push"])
+        model.query = ""
+        #expect(titles == ["Push", "Show status"])
+
+        // 開き直すと、すべてから探せる状態に戻る
+        model.present(.snippets)
+        #expect(model.snippetTag == nil && titles.count == 4)
+        #expect(model.toggleSnippetTags())
+        model.present()
+        guard case .snippets = model.screen else { Issue.record("タグの画面が残っている"); return }
+
+        // 絞り込み中に作ると、そのタグが付く。Esc は先に絞り込みを外す
+        model.snippetTag = "docker"
+        model.refresh()
+        #expect(model.performShortcut("n"))
+        guard case .snippetForm(var draft) = model.screen else { Issue.record("フォームでない"); return }
+        #expect(draft.tagText == "docker")
+        (draft.snippet.name, draft.snippet.text, draft.tagText) = ("Images", "docker images", "docker, 一覧")
+        model.saveSnippet(draft)
+        #expect(titles == ["Images", "Prune"] && model.items[0].subtitle == "#docker #一覧")
+        #expect(try SnippetFile.read(from: model.paths.snippetsFile).last?.tags == ["docker", "一覧"])
+        #expect(model.toggleSnippetTags() && titles.first == "すべてのスニペット")
+        model.escape()
+        #expect(model.snippetTag == "docker")
+        model.escape()
+        #expect(model.snippetTag == nil && titles.count == 5)
+        model.escape()
+        #expect(model.stack.count == 1)
+
+        // 絞り込んでいたタグがなくなったら、絞り込みも外す
+        model.present(.snippets)
+        model.snippetTag = "remote"
+        try "a = 'b'".write(to: model.paths.snippetsFile, atomically: true, encoding: .utf8)
+        #expect(model.reloadFiles() && model.snippetTag == nil && titles == ["a"])
+    }
+
+    @Test func searchesAndFiltersByKeyword() throws {
+        #expect(!model.toggleKeywordFilter())
+        model.present(.snippets)
+        #expect(model.toggleKeywordFilter() && !model.showsKeywordsOnly && messages.last?.isError == true)
+        try """
+        Zeta = { keyword = ";ad", tags = ["work"], text = "z" }
+        Address = { keyword = ";home", text = "a" }
+        "ad text" = "plain"
+        """.write(to: model.paths.snippetsFile, atomically: true, encoding: .utf8)
+        #expect(model.reloadFiles())
+        var titles: [String] { model.items.map(\.title) }
+        for query in [";ad", "work ;ad"] {
+            model.query = query
+            #expect(titles == ["Zeta"])
+        }
+
+        // 絞り込むとキーワードの順に並び、キーワードの一致を優先する。入力していた語は残る
+        model.query = "ad"
+        #expect(model.toggleKeywordFilter() && titles == ["Zeta", "Address"] && model.query == "ad")
+        model.query = ""
+        #expect(titles == ["Zeta", "Address"])
+        // タグと組み合わせられ、Esc で 1 つずつ外れる
+        model.snippetTag = "work"
+        model.refresh()
+        #expect(titles == ["Zeta"])
+        model.escape()
+        #expect(!model.showsKeywordsOnly && model.snippetTag == "work")
+        model.escape()
+        #expect(model.snippetTag == nil && titles.count == 3 && model.stack.count == 2)
+        #expect(model.toggleKeywordFilter() && model.toggleKeywordFilter() && !model.showsKeywordsOnly)
+        // 開き直すと、すべてから探せる状態に戻る
+        #expect(model.toggleKeywordFilter())
+        model.present(.snippets)
+        #expect(!model.showsKeywordsOnly && titles.count == 3)
+    }
+
+    @Test func asksForPlaceholderValues() throws {
+        try """
+        switch = { keyword = ";sw", text = "git switch {?BRANCH} # {?BRANCH} {?memo}" }
+        status = "git status"
+        """.write(to: model.paths.snippetsFile, atomically: true, encoding: .utf8)
+        #expect(model.reloadFiles())
+        var pasted: [(text: String, deleting: Int)] = []
+        var cursorOffset = 0
+        model.pasteSnippet = {
+            pasted.append(($0.text, $1))
+            cursorOffset = $0.cursorOffsetFromEnd
+            return true
+        }
+        var shownCount = 0
+        model.showWindow = { shownCount += 1 }
+        func input() throws -> LauncherModel.SnippetInput {
+            guard case .snippetInput(let input) = model.screen else { throw CancellationError() }
+            return input
+        }
+
+        // 値が不要なら、すぐに貼り付ける
+        model.present(.snippets)
+        model.submit()
+        #expect(pasted.map(\.text) == ["git status"] && hideCount == 1)
+
+        model.moveSelection(1)
+        model.submit()
+        #expect(pasted.count == 1 && hideCount == 1)
+        #expect(model.submitSnippetInput(try input(), values: ["BRANCH": "main"]) == "memo")
+        #expect(messages.last?.isError == true && pasted.count == 1)
+        #expect(model.submitSnippetInput(try input(), values: ["BRANCH": "main", "memo": "x"]) == nil)
+        #expect(pasted.last?.text == "git switch main # main x" && pasted.last?.deleting == 0 && hideCount == 2)
+        guard case .snippets = model.screen else { Issue.record("一覧に戻っていない"); return }
+
+        // 空のまま確定すると、名前を残す
+        model.present(.snippets)
+        model.selection = 1
+        model.submit()
+        #expect(model.submitSnippetInput(try input(), values: ["BRANCH": "", "memo": "x"], allowsEmpty: true) == nil)
+        #expect(pasted.popLast()?.text == "git switch  # ?BRANCH x" && cursorOffset == " # ?BRANCH x".count)
+        hideCount -= 1
+
+        // キーワードからなら、確定したときにキーワードの分を消す
+        let snippet = try #require(model.snippets.first { $0.keyword != nil })
+        #expect(!model.requestInput(for: model.snippets[1]) && model.requestInput(for: snippet) && shownCount == 1)
+        model.submitSnippetInput(try input(), values: ["BRANCH": "a", "memo": "b"])
+        #expect(pasted.last?.deleting == 3 && model.stack.count == 1)
+
+        // やめたときや、閉じて開き直したときは、何も消さない
+        #expect(model.requestInput(for: snippet))
+        model.escape()
+        #expect(model.stack.count == 1 && hideCount == 4 && pasted.count == 3)
+        #expect(model.requestInput(for: snippet))
+        model.present()
+        #expect(model.stack.count == 1)
+    }
+
     @Test func neverOverwritesBrokenSnippetsFile() throws {
         try "[broken".write(to: model.paths.snippetsFile, atomically: true, encoding: .utf8)
         #expect(!model.reloadFiles())
@@ -791,7 +963,7 @@ import Testing
         model.clipboard.add(text: "見出し", rich: ["public.html": Data("<h1>見出し</h1>".utf8)], sourceApp: "Safari")
         model.clipboard.add(text: "func hello() {\n    print(\"こんにちは\")\n}", sourceApp: "Xcode")
         model.clipboard.add(text: "https://example.com", sourceApp: "Safari")
-        model.saveSnippet(.init(snippet: Snippet(name: "署名", text: "お世話になっております。\n{cursor}", keyword: ";sig"), isNew: true))
+        model.saveSnippet(.init(snippet: Snippet(name: "署名", text: "お世話になっております。\n{cursor}", keyword: ";sig", tags: ["仕事", "メール"]), isNew: true))
         try await addScript("a.sh", """
             # title = "翻訳"
             # mode = "fullOutput"
@@ -905,8 +1077,20 @@ import Testing
         try await capture("clipboard-image")
         model.present(.snippets)
         try await capture("snippets")
+        #expect(model.toggleSnippetTags())
+        try await capture("snippet-tags")
+        model.submit()
+        #expect(model.toggleKeywordFilter())
+        try await capture("snippets-tagged")
         model.push(.snippetForm(.init(snippet: model.snippets[0], isNew: false)))
         try await capture("snippet-form")
+        model.openInput(
+            for: Snippet(name: "リモートを追加", text: "git remote add {?remote_name=origin} {?remote_url}"), purpose: .paste(deleting: 0))
+        try await capture("snippet-input")
+        model.openInput(
+            for: Snippet(name: "bearer token", text: "http {?method=GET|POST|PUT|DELETE|PATCH} '{?url}'"), purpose: .paste(deleting: 0))
+        #expect(model.moveSnippetChoice(1))
+        try await capture("snippet-choices")
         model.present(.root)
         model.query = "翻訳"
         model.setArgumentValue("こんにちは", at: 0)

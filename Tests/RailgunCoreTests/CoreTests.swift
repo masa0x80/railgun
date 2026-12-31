@@ -223,6 +223,52 @@ private func temporaryDirectory() throws -> URL {
         #expect(renderer.render("<{clipboard}>").text == "<{date}>")
     }
 
+    @Test func fillsNamedPlaceholders() {
+        func names(_ text: String) -> [String] { Snippet(name: "", text: text).placeholders }
+        #expect(names("a {?B_1} {? 名前 } {?B_1} {?new-name x} {?C:\\d}") == ["B_1", "名前", "new-name x", "C:\\d"])
+        #expect(names("${V##{?pattern}} (?<={?BEFORE}).+(?={?AFTER}) {{?x}}") == ["pattern", "BEFORE", "AFTER", "x"])
+        // シェルやテンプレートの記法は、入力欄にせずそのまま残す
+        for text in ["echo ${?} {?} {? }", "{{.Names}} ${{ a.b }} ${V:-x} {a,b}", "cat <<'EOF'>>f", #"grep '\<a\>' \1"#, "{?a\nb}"] {
+            #expect(names(text).isEmpty)
+            #expect(renderer.render(text).text == text)
+        }
+        #expect(renderer.render("${V/{?p}/{?r}}", values: ["p": "a", "r": "{?p}"]).text == "${V/a/{?p}}")
+        // 入力した値の中は展開しない。値がないものは残す
+        #expect(renderer.render("{day} {?a}{cursor} {?b}", values: ["a": "{date}{cursor}"])
+            == .init(text: "Thursday {date}{cursor} {?b}", cursorOffsetFromEnd: 5))
+        // 波かっこそのものは \{ と \} で書く
+        #expect(names(#"\{?a} {?b\} {?c\}\{d}"#) == ["c}{d"])
+        #expect(renderer.render(#"\{?a\} \{date} \\{ {?c\}\{d}{cursor}{}"#, values: ["c}{d": #"\{"#])
+            == .init(text: #"{?a} {date} \{ \{{}"#, cursorOffsetFromEnd: 2))
+    }
+
+    @Test func placesCursorAtFirstUnfilledValue() {
+        func offset(_ text: String, _ unfilled: Set<String>) -> Int {
+            renderer.render(text, values: ["a": "?a", "b": "?b"], unfilled: unfilled).cursorOffsetFromEnd
+        }
+        #expect(offset("x {?a} {?b} {?a}!", ["a", "b"]) == 7)
+        #expect(offset("x {?a} {?b} {?a}!", ["b"]) == 4)
+        #expect(offset("x {?a}", ["a"]) == 0)
+        #expect(renderer.render("x {?a} {?b} {?a}!", values: ["a": "?a", "b": "?b"], unfilled: ["a", "b"]).text == "x  ?b ?a!")
+        // {cursor} より優先し、未入力がなければ {cursor} に従う
+        #expect(offset("{cursor}x {?a} y", ["a"]) == 2)
+        #expect(offset("{cursor}x {?a} y", []) == 6)
+    }
+
+    @Test func readsDefaultValues() {
+        let snippet = Snippet(name: "", text: #"{?a} {?a=1} {?a=2} {? b = x=y } {?c=} {?d=\{1\}} {?=e}"#)
+        #expect(snippet.placeholders == ["a", "b", "c", "d"])
+        #expect(snippet.defaultValues == ["a": "1", "b": "x=y", "d": "{1}"])
+        #expect(renderer.render(snippet.text, values: ["a": "A", "b": "B", "c": "C", "d": "D"]).text == "A A A B C D {?=e}")
+    }
+
+    @Test func readsChoices() {
+        let snippet = Snippet(name: "", text: #"{?m= GET | POST||GET|a=b} {?m} {?p=a\|b} {?q=x\|y|\{z\}|\d} {?r=one|}"#)
+        #expect(snippet.placeholders == ["m", "p", "q", "r"])
+        #expect(snippet.choices == ["m": ["GET", "POST", "a=b"], "q": ["x|y", "{z}", #"\d"#]])
+        #expect(snippet.defaultValues == ["m": "GET", "p": "a|b", "q": "x|y", "r": "one"])
+    }
+
     @Test func tracksCursor() {
         #expect(renderer.render("ab{cursor}cd👨‍👩‍👧") == .init(text: "abcd👨‍👩‍👧", cursorOffsetFromEnd: 3))
         #expect(renderer.render("abc").cursorOffsetFromEnd == 0)
@@ -230,8 +276,8 @@ private func temporaryDirectory() throws -> URL {
 
     @Test func readsAndWritesFile() throws {
         let texts = ["a@example.com", "1 \"行\" 目\n\n  3 行目\n", "\\d \"\"\"\"\n\"", "\n先頭", "a\r\nb", "\"\"\"", "末尾\\\n\t"]
-        for keyword in [nil, ";k"] {
-            let snippets = texts.enumerated().map { Snippet(name: "n \($0)", text: $1, keyword: keyword) }
+        for (keyword, tags) in [(nil, []), (";k", []), (nil, ["git", "a \"b\""]), (";k", ["作業"])] as [(String?, [String])] {
+            let snippets = texts.enumerated().map { Snippet(name: "n \($0)", text: $1, keyword: keyword, tags: tags) }
             let decoded = try SnippetFile.decode(SnippetFile.text(for: snippets))
             #expect(decoded.inheritingIDs(from: snippets) == snippets)
         }
@@ -247,9 +293,15 @@ private func temporaryDirectory() throws -> URL {
         #expect(snippets.map(\.text) == ["a", "1 \"行\" 目\n2"] && SnippetFile.text(for: snippets) == text)
         #expect(try SnippetFile.decode("z = 'a'\n[b]\ntext = 'b'\n[a]\ntext = 'c'").map(\.name) == ["z", "b", "a"])
         #expect(try SnippetFile.decode("").isEmpty)
-        for broken in ["a = 'a'\nb = 1", "a = 'a'\nb = { keyword = 'k' }", "a = 'a'\nb = { keyword = 1, text = 'b' }"] {
+        for broken in ["a = 'a'\nb = 1", "a = 'a'\nb = { keyword = 'k' }", "a = 'a'\nb = { keyword = 1, text = 'b' }",
+                       "a = 'a'\nb = { tags = 'x', text = 'b' }", "a = 'a'\nb = { tags = [1], text = 'b' }"] {
             #expect(#expect(throws: TOMLError.self) { try SnippetFile.decode(broken) }?.line == 2)
         }
+    }
+
+    @Test func splitsTags() {
+        #expect(Snippet.tags(from: " git, 作業 、git,, a b ") == ["git", "作業", "a b"])
+        #expect(Snippet.tags(from: " , ").isEmpty)
     }
 
     @Test func updatesOnlyChangedSnippets() throws {
@@ -275,6 +327,9 @@ private func temporaryDirectory() throws -> URL {
             == text.replacing("a = \"1\"", with: "\"a.b\" = \"\"\"\n\n4\"\"\""))
         #expect(try update(text) { $0[1].keyword = "k2" }
             == text.replacing("= \"\"\"\nx\ny\"\"\"", with: "= { keyword = \"k2\", text = \"\"\"\nx\ny\"\"\" }"))
+        #expect(try update(text) { $0[0].tags = ["git", "x"] }
+            == text.replacing("a = \"1\"", with: "a = { tags = [\"git\", \"x\"], text = \"1\" }"))
+        #expect(try update("a = { tags = ['x'], text = '1' } # メモ\n") { $0[0].tags = [] } == "a = \"1\" # メモ\n")
         #expect(try update(text) { $0[2].keyword = nil } == text.replacing("{ text = '3', keyword = 'k' }", with: "\"3\""))
         #expect(try update(text) { $0.remove(at: 1) } == text.replacing("\"b 2\" = \"\"\"\nx\ny\"\"\"\n", with: ""))
         #expect(try update(text) { $0.append(.init(name: "d", text: "4")) } == text + "\nd = \"4\"\n")
@@ -292,16 +347,14 @@ private func temporaryDirectory() throws -> URL {
         let snippets = [Snippet(name: "a", text: "", keyword: ";ad"), Snippet(name: "b", text: "", keyword: "sig")]
         func type(_ text: String) -> String? {
             var tracker = KeywordTracker()
-            return text.compactMap { character -> Snippet? in
-                if character == "⌫" {
-                    tracker.deleteBackward()
-                    return nil
-                }
-                return tracker.type(String(character), snippets: snippets)
-            }.first?.name
+            for character in text {
+                if character == "⌫" { tracker.deleteBackward() } else { tracker.type(String(character)) }
+            }
+            return tracker.match(in: snippets)?.name
         }
         #expect(type("hello;ad") == "a")
-        #expect(type(";ax⌫d") == "a")
+        #expect(type(";ax⌫d") == "a" && type(";adx⌫") == "a")
+        #expect(type(";adx") == nil && type(";ad ") == nil)
         #expect(type("sig") == "b")
         #expect(type("my sig") == "b")
         #expect(type("design") == nil)

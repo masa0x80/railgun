@@ -67,9 +67,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             paster.pasteCurrent()
             return true
         }
-        model.pasteSnippet = { [paster] output in
+        model.pasteSnippet = { [paster] output, deleting in
             guard Self.ensureTrusted() else { return false }
-            paster.pasteTemporarily(output)
+            paster.pasteTemporarily(output, deleting: deleting)
             return true
         }
         model.configDidChange = { [weak self] in self?.apply($0) }
@@ -94,7 +94,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         expander.snippets = { [weak self] in self?.model.snippets ?? [] }
         expander.isPaused = { [weak self] in self?.panel.isKeyWindow ?? true }
         expander.onExpand = { [weak self] snippet in
-            guard let self else { return }
+            guard let self, !self.model.requestInput(for: snippet) else { return }
             self.paster.pasteTemporarily(
                 self.model.render(snippet), deleting: snippet.keyword?.count ?? 0, delay: .milliseconds(50))
         }

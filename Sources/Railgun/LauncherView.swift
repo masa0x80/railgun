@@ -23,6 +23,10 @@ struct LauncherView: View {
                 FormHeader(title: draft.isNew ? "スニペットを作成" : "スニペットを編集", back: model.pop)
                 Divider()
                 SnippetFormView(model: model, draft: draft)
+            case .snippetInput(let input):
+                FormHeader(title: input.snippet.name, back: model.escape)
+                Divider()
+                SnippetInputView(model: model, input: input).id(input.id)
             case .shortcutForm(let draft):
                 FormHeader(title: draft.title, back: model.pop)
                 Divider()
@@ -70,6 +74,30 @@ private struct BackButton: View {
     }
 }
 
+/// 検索欄の左に出す、絞り込みの条件。押すと外れる。
+private struct FilterChip: View {
+    let title: String
+    let label: String
+    let clear: () -> Void
+
+    var body: some View {
+        Button(action: clear) {
+            HStack(spacing: 5) {
+                Text(title).lineLimit(1)
+                Image(systemName: "xmark").font(.system(size: 9, weight: .bold)).foregroundStyle(.secondary)
+            }
+            .font(.system(size: 14))
+            .padding(.horizontal, 10)
+            .frame(height: 28)
+            .background(Color.iconViolet.opacity(0.18), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .frame(maxWidth: 240)
+        .fixedSize(horizontal: true, vertical: false)
+        .accessibilityLabel("\(label)の絞り込みをやめる")
+    }
+}
+
 private struct SearchField: View {
     @Bindable var model: LauncherModel
     @FocusState private var focus: LauncherModel.Field?
@@ -78,6 +106,7 @@ private struct SearchField: View {
         switch model.screen {
         case .clipboard: "クリップボードの履歴を検索…"
         case .snippets: "スニペットを検索…"
+        case .snippetTags: "タグを検索…"
         case .calendar: "予定を検索…"
         case .reminders: "リマインダーを検索…"
         case .dictionary: "調べたい言葉を入力…"
@@ -90,6 +119,14 @@ private struct SearchField: View {
     var body: some View {
         HStack(spacing: 12) {
             if model.stack.count > 1 { BackButton(action: model.pop) }
+            if case .snippets = model.screen {
+                if let tag = model.snippetTag {
+                    FilterChip(title: "#" + tag, label: "タグ \(tag) ") { model.clearSnippetTag() }
+                }
+                if model.showsKeywordsOnly {
+                    FilterChip(title: "キーワード付き", label: "キーワード付き") { model.clearKeywordFilter() }
+                }
+            }
             TextField(prompt, text: $model.query)
                 .textFieldStyle(.plain)
                 .font(.system(size: 20))
@@ -466,6 +503,17 @@ private struct Footer: View {
         HStack(spacing: 8) {
             Text("Railgun").foregroundStyle(.secondary)
             Spacer()
+            if case .snippets = model.screen {
+                Button { _ = model.toggleSnippetTags() } label: {
+                    Text("タグ")
+                    KeyCap(text: "⌘T")
+                }
+                Button { _ = model.toggleKeywordFilter() } label: {
+                    Text("キーワード")
+                    KeyCap(text: "⌘K")
+                }
+                Divider().frame(height: 14)
+            }
             if let action = model.selectedItem?.actions.first {
                 Button(action: model.submit) {
                     Text(action.title)
@@ -543,9 +591,10 @@ private struct FormHeader: View {
     }
 }
 
-/// 一覧の Footer と同じ見た目で、保存だけを置く。
+/// 一覧の Footer と同じ見た目で、保存などの操作を 1 つだけ置く。
 struct FormFooter: View {
     var hint = ""
+    var title = "保存"
     let save: () -> Void
 
     var body: some View {
@@ -555,12 +604,12 @@ struct FormFooter: View {
                 Text(hint).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 Spacer()
                 Button(action: save) {
-                    Text("保存")
+                    Text(title)
                     KeyCap(text: "⌘⏎")
                 }
                 .buttonStyle(.plain)
                 .keyboardShortcut(.return, modifiers: .command)
-                .accessibilityLabel("保存")
+                .accessibilityLabel(title)
             }
             .font(.callout)
             .padding(.horizontal, 20)
@@ -668,8 +717,11 @@ private struct SnippetFormView: View {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 12) {
                     TextField("名前", text: $draft.snippet.name).focused($isNameFocused)
-                    TextField("キーワード（任意、例: ;mail）", text: keyword).frame(width: 260)
+                    TextField("キーワード（任意、⌃⏎ で展開）", text: keyword).frame(width: 260)
                 }
+                .textFieldStyle(.roundedBorder)
+                .controlSize(.large)
+                TextField("タグ（任意、「,」区切り。例: git, 作業）", text: $draft.tagText)
                 .textFieldStyle(.roundedBorder)
                 .controlSize(.large)
                 TextEditor(text: $draft.snippet.text)
@@ -681,10 +733,127 @@ private struct SnippetFormView: View {
                     .accessibilityLabel("本文")
             }
             .padding(18)
-            FormFooter(hint: "{clipboard} {date} {time} {datetime} {day} {uuid} {cursor} が使えます") {
+            FormFooter(hint: "{?名前} {?名前=初期値} {?名前=A|B} は貼り付けるときに入力。{clipboard} {date} {time} {datetime} {day} {uuid} {cursor} も可。{ と } そのものは \\{ と \\}") {
                 model.saveSnippet(draft)
             }
         }
         .onAppear { isNameFocused = true }
+    }
+}
+
+/// `{?名前}` に入れる値を入力する画面。
+private struct SnippetInputView: View {
+    @Bindable var model: LauncherModel
+    let input: LauncherModel.SnippetInput
+    @FocusState private var focus: String?
+
+    private var preview: AttributedString {
+        Snippet.parts(of: input.snippet.text).reduce(into: AttributedString()) { result, part in
+            var text = AttributedString(Snippet.unescaped(part.text))
+            if let name = part.placeholder {
+                let value = model.snippetValues[name] ?? ""
+                text = AttributedString(value.isEmpty ? "?" + name : value)
+                text.foregroundColor = .iconViolet
+                text.font = .system(size: 13, weight: .semibold, design: .monospaced)
+            }
+            result += text
+        }
+    }
+
+    /// 選択式の欄は文字を受け取らないので、キーは LauncherPanel が直接処理する。
+    private func applyFocus() {
+        focus = model.focusedChoices == nil ? model.focusedPlaceholder : nil
+    }
+
+    var body: some View {
+        let choices = input.snippet.choices
+        VStack(spacing: 0) {
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 18) {
+                        Text(preview)
+                            .font(.system(size: 13, design: .monospaced))
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(12)
+                            .background(.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: Radius.row, style: .continuous))
+                            .accessibilityLabel("貼り付ける内容")
+                        ForEach(input.snippet.placeholders, id: \.self) { name in
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text(name).foregroundStyle(.secondary)
+                                if let choices = choices[name] {
+                                    ChoiceField(model: model, name: name, choices: choices)
+                                } else {
+                                    TextField("", text: Binding(
+                                        get: { model.snippetValues[name] ?? "" }, set: { model.snippetValues[name] = $0 }))
+                                        .textFieldStyle(.roundedBorder)
+                                        .autocorrectionDisabled()
+                                        .focused($focus, equals: name)
+                                        .onSubmit(model.advanceSnippetInput)
+                                        .accessibilityLabel(name)
+                                }
+                            }
+                            .id(name)
+                        }
+                    }
+                    .controlSize(.large)
+                    .padding(20)
+                }
+                .onChange(of: model.focusedPlaceholder) {
+                    applyFocus()
+                    if let name = model.focusedPlaceholder { proxy.scrollTo(name) }
+                }
+            }
+            FormFooter(
+                hint: "⏎ で次の欄へ進み、最後の欄で確定します。⌘⏎ なら、空の欄があっても確定します",
+                title: input.purpose == .copy ? "コピー" : "貼り付け") { model.confirmSnippetInput(allowsEmpty: true) }
+        }
+        .onAppear { applyFocus() }
+        .onChange(of: model.focusToken) { applyFocus() }
+        .onChange(of: focus) { if let focus { model.focusedPlaceholder = focus } }
+    }
+}
+
+/// 値を選択肢から選ぶ欄。
+private struct ChoiceField: View {
+    let model: LauncherModel
+    let name: String
+    let choices: [String]
+
+    private var isFocused: Bool { model.focusedPlaceholder == name }
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
+        HStack(spacing: 10) {
+            ScrollViewReader { proxy in
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(choices, id: \.self) { choice in
+                            let isSelected = model.snippetValues[name] == choice
+                            Button {
+                                model.focusedPlaceholder = name
+                                model.snippetValues[name] = choice
+                            } label: {
+                                Text(choice)
+                                    .lineLimit(1)
+                                    .padding(.horizontal, 12)
+                                    .frame(height: 28)
+                                    .background(isSelected ? Color.iconViolet.opacity(0.28) : .primary.opacity(0.07), in: shape)
+                                    .overlay {
+                                        if isSelected { shape.strokeBorder(Color.iconViolet, lineWidth: isFocused ? 2 : 0) }
+                                    }
+                                    .contentShape(shape)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityAddTraits(isSelected ? .isSelected : [])
+                        }
+                    }
+                }
+                .onChange(of: model.snippetValues[name]) { if let value = model.snippetValues[name] { proxy.scrollTo(value) } }
+            }
+            if isFocused { KeyCap(text: "↑↓") }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(name)
     }
 }

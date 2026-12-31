@@ -2,7 +2,7 @@ import AppKit
 import Carbon.HIToolbox
 import RailgunCore
 
-/// 他のアプリでの入力を監視し、キーワードをスニペットに置き換える。
+/// 他のアプリでの入力を監視し、キーワードに続けて ⌃⏎ が押されたらスニペットに置き換える。
 /// 入力内容は末尾 100 文字をメモリに置くだけで、保存も送信もしない。
 final class SnippetExpander {
     var snippets: () -> [Snippet] = { [] }
@@ -10,6 +10,19 @@ final class SnippetExpander {
     var onExpand: (Snippet) -> Void = { _ in }
 
     private var tracker = KeywordTracker()
+    private let trigger = HotkeyCenter(signature: 0x5241_4958) // "RAIX"
+    /// ⌃⏎ で展開するスニペット。他のアプリの ⌃⏎ を奪わないよう、これがある間だけホットキーを登録する
+    private(set) var pending: Snippet? {
+        didSet {
+            guard (pending == nil) != (oldValue == nil) else { return }
+            trigger.unregisterAll()
+            guard pending != nil else { return }
+            for keyCode in [kVK_Return, kVK_ANSI_KeypadEnter] {
+                guard let hotkey = Hotkey(keyCode: UInt32(keyCode), modifiers: UInt32(controlKey)) else { continue }
+                _ = trigger.register(hotkey) { [weak self] in self?.expand() }
+            }
+        }
+    }
     private var tap: CFMachPort?
     private var source: CFRunLoopSource?
     private var retryTimer: Timer?
@@ -43,7 +56,18 @@ final class SnippetExpander {
         if let tap { CFMachPortInvalidate(tap) }
         source = nil
         tap = nil
+        reset()
+    }
+
+    private func reset() {
         tracker.reset()
+        pending = nil
+    }
+
+    func expand() {
+        guard let snippet = pending else { return }
+        reset()
+        if !isPaused() { onExpand(snippet) }
     }
 
     private func install() -> Bool {
@@ -63,6 +87,7 @@ final class SnippetExpander {
 
     fileprivate enum Input: Sendable {
         case tapDisabled
+        case trigger
         case reset
         case deleteBackward
         case text(String)
@@ -72,16 +97,21 @@ final class SnippetExpander {
         switch input {
         case .tapDisabled:
             if let tap { CGEvent.tapEnable(tap: tap, enable: true) }
+        case .trigger:
+            // ホットキーとして届くので、ここでは一致した状態を保つだけにする
+            break
         case .reset:
-            tracker.reset()
+            reset()
         case .deleteBackward:
             tracker.deleteBackward()
+            pending = tracker.match(in: snippets())
         case .text(let text):
             guard !isPaused(), !isComposingInputMethod else {
-                tracker.reset()
+                reset()
                 return
             }
-            if let snippet = tracker.type(text, snippets: snippets()) { onExpand(snippet) }
+            tracker.type(text)
+            pending = tracker.match(in: snippets())
         }
     }
 
@@ -103,6 +133,9 @@ nonisolated func snippetTapCallback(
     switch type {
     case .tapDisabledByTimeout, .tapDisabledByUserInput:
         input = .tapDisabled
+    case .keyDown where event.flags.intersection([.maskCommand, .maskControl, .maskAlternate, .maskShift]) == .maskControl
+        && [kVK_Return, kVK_ANSI_KeypadEnter].contains(Int(event.getIntegerValueField(.keyboardEventKeycode))):
+        input = .trigger
     case .keyDown where !event.flags.isDisjoint(with: [.maskCommand, .maskControl]):
         input = .reset
     case .keyDown:

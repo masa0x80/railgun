@@ -117,6 +117,7 @@ final class LauncherPanel: NSPanel {
             return true
         }
         if flags == .command, let key, handleCommand(key, keyCode: event.keyCode) { return true }
+        if case .snippetInput = model.screen { return handleSnippetInput(event.keyCode, flags) }
         guard model.isList else { return false }
 
         switch (event.keyCode, flags.subtracting(.shift)) {
@@ -127,7 +128,7 @@ final class LauncherPanel: NSPanel {
         case (125, []): model.moveSelection(1)
         case (36, []), (76, []): model.submit()
         case (51, []) where isInEmptyArgument: model.focusedField = .query
-        case (51, []) where model.query.isEmpty && model.stack.count > 1 && !event.isARepeat: model.pop()
+        case (51, []) where model.query.isEmpty && model.stack.count > 1 && !event.isARepeat: model.goBack()
         case (_, .control) where key == "p": model.moveSelection(-1)
         case (_, .control) where key == "n": model.moveSelection(1)
         default: return false
@@ -150,6 +151,19 @@ final class LauncherPanel: NSPanel {
             characters: characters, charactersIgnoringModifiers: characters, isARepeat: event.isARepeat, keyCode: 48)
     }
 
+    /// 選択式の欄は文字を受け取らないので、移動や決定のキーもここで処理する。
+    private func handleSnippetInput(_ keyCode: UInt16, _ flags: NSEvent.ModifierFlags) -> Bool {
+        switch (keyCode, flags) {
+        case (48, []): model.moveSnippetField(1)
+        case (48, .shift): model.moveSnippetField(-1)
+        case (126, []), (123, []): return model.moveSnippetChoice(-1)
+        case (125, []), (124, []): return model.moveSnippetChoice(1)
+        case (36, []) where model.focusedChoices != nil, (76, []) where model.focusedChoices != nil: model.advanceSnippetInput()
+        default: return false
+        }
+        return true
+    }
+
     /// 空の引数の欄で Delete を押したら検索欄に戻る。
     private var isInEmptyArgument: Bool {
         if case .argument(let index) = model.focusedField { model.argumentValue(at: index).isEmpty } else { false }
@@ -165,6 +179,8 @@ final class LauncherPanel: NSPanel {
                 model.toggleActions()
                 return true
             }
+            if key == "k", model.toggleKeywordFilter() { return true }
+            if key == "t", model.toggleSnippetTags() { return true }
             if model.performShortcut(key) { return true }
             if key == "z", model.undoChange() { return true }
         }

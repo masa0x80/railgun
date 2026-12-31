@@ -6,17 +6,27 @@ public struct Snippet: Identifiable, Equatable, Sendable {
     public var name: String
     public var text: String
     public var keyword: String?
+    public var tags: [String]
 
-    public init(id: UUID = UUID(), name: String, text: String, keyword: String? = nil) {
+    public init(id: UUID = UUID(), name: String, text: String, keyword: String? = nil, tags: [String] = []) {
         self.id = id
         self.name = name
         self.text = text
         self.keyword = keyword
+        self.tags = tags
+    }
+
+    /// 「git, 作業」のような入力をタグに分ける。空のものと重複は除く。
+    public static func tags(from text: String) -> [String] {
+        var seen: Set<String> = []
+        return text.split { ",、，".contains($0) }
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty && seen.insert($0).inserted }
     }
 }
 
-/// snippets.toml の読み書き。1 件を「名前 = 本文」と書き、キーワードがあれば
-/// 「名前 = { keyword = キーワード, text = 本文 }」と書く。
+/// snippets.toml の読み書き。1 件を「名前 = 本文」と書き、キーワードやタグがあれば
+/// 「名前 = { keyword = キーワード, tags = [タグ], text = 本文 }」と書く。
 public enum SnippetFile {
     /// ファイルがなければ空、壊れていれば例外を投げる。
     public static func read(from url: URL) throws -> [Snippet] {
@@ -47,11 +57,23 @@ public enum SnippetFile {
             guard case .string(let text)? = value?[["text"]] else {
                 throw document.error(at: name, "「\(name)」の本文（text）を文字列で書いてください")
             }
+            var snippet = Snippet(name: name, text: text)
             switch value?[["keyword"]] {
-            case nil: return Snippet(name: name, text: text)
-            case .string(let keyword)?: return Snippet(name: name, text: text, keyword: keyword)
+            case nil: break
+            case .string(let keyword)?: snippet.keyword = keyword
             default: throw document.error(at: name, "「\(name)」の keyword を文字列で書いてください")
             }
+            let tagsError = document.error(at: name, "「\(name)」の tags を文字列の配列で書いてください")
+            switch value?[["tags"]] {
+            case nil: break
+            case .array(let tags)?:
+                snippet.tags = try tags.map { tag in
+                    guard case .string(let tag) = tag else { throw tagsError }
+                    return tag
+                }
+            default: throw tagsError
+            }
+            return snippet
         }
     }
 
@@ -84,8 +106,11 @@ public enum SnippetFile {
     }
 
     private static func value(_ snippet: Snippet) -> TOMLValue {
-        guard let keyword = snippet.keyword else { return .string(snippet.text) }
-        return .table(["keyword": .string(keyword), "text": .string(snippet.text)])
+        guard snippet.keyword != nil || !snippet.tags.isEmpty else { return .string(snippet.text) }
+        var table = ["text": TOMLValue.string(snippet.text)]
+        table["keyword"] = snippet.keyword.map { .string($0) }
+        if !snippet.tags.isEmpty { table["tags"] = .array(snippet.tags.map { .string($0) }) }
+        return .table(table)
     }
 }
 
@@ -96,17 +121,91 @@ extension [Snippet] {
         return map { snippet in
             guard let index = candidates.firstIndex(where: {
                 $0.name == snippet.name && $0.text == snippet.text && $0.keyword == snippet.keyword
+                    && $0.tags == snippet.tags
             }) else { return snippet }
             return candidates.remove(at: index)
         }
     }
 }
 
-/// スニペット内の `{date}` などを展開する。
+/// 本文を `{?名前}` `{?名前=初期値}` `{?名前=選択肢|選択肢}` の前後で分けたもの。
+public struct SnippetPart: Equatable, Sendable {
+    public let text: String
+    /// 貼り付けるときに入力する値の名前。普通の文字なら nil
+    public let placeholder: String?
+    /// 入力欄に最初から入れておく値
+    public var defaultValue: String?
+    /// 2 つ以上の値から選ぶもの。先頭が初期値になる
+    public var choices: [String] = []
+}
+
+extension Snippet {
+    /// 貼り付けるときに入力する値の名前。出てくる順に並べ、同じ名前は 1 つにまとめる
+    public var placeholders: [String] {
+        var seen: Set<String> = []
+        return Self.parts(of: text).compactMap(\.placeholder).filter { seen.insert($0).inserted }
+    }
+
+    /// 名前ごとの初期値。同じ名前に複数あれば、最初のものを使う
+    public var defaultValues: [String: String] {
+        Self.parts(of: text).reduce(into: [:]) { result, part in
+            if let name = part.placeholder, result[name] == nil { result[name] = part.defaultValue }
+        }
+    }
+
+    /// 名前ごとの選択肢。自由に入力するものは含まない
+    public var choices: [String: [String]] {
+        Self.parts(of: text).reduce(into: [:]) { result, part in
+            if let name = part.placeholder, result[name] == nil, !part.choices.isEmpty { result[name] = part.choices }
+        }
+    }
+
+    /// `\{` と `\}` は波かっこそのものなので、区切りとして扱わない。`${?}` のように名前のないものは普通の文字とみなす。
+    public static func parts(of text: String) -> [SnippetPart] {
+        var parts: [SnippetPart] = []
+        var end = text.startIndex
+        for match in text.matches(of: /\\[{}]|\{\?((?:\\[{}]|\\(?![{}])|[^{}\\\n])+)\}/) {
+            guard let content = match.1 else { continue }
+            let fields = content.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
+            let name = unescaped(String(fields[0])).trimmingCharacters(in: .whitespaces)
+            if name.isEmpty { continue }
+            let values = fields.count > 1 ? self.values(in: String(fields[1])) : []
+            if end < match.range.lowerBound {
+                parts.append(SnippetPart(text: String(text[end..<match.range.lowerBound]), placeholder: nil))
+            }
+            parts.append(SnippetPart(
+                text: String(match.0), placeholder: name, defaultValue: values.first,
+                choices: values.count > 1 ? values : []))
+            end = match.range.upperBound
+        }
+        if end < text.endIndex { parts.append(SnippetPart(text: String(text[end...]), placeholder: nil)) }
+        return parts
+    }
+
+    /// `|` で区切られた値。`\|` は区切りにしない。空のものと重複は除く。
+    private static func values(in text: String) -> [String] {
+        var values = [""]
+        for match in text.matches(of: /\\\||\||[^\\|]+|\\/) {
+            switch match.0 {
+            case "|": values.append("")
+            case #"\|"#: values[values.count - 1] += "|"
+            default: values[values.count - 1] += match.0
+            }
+        }
+        var seen: Set<String> = []
+        return values.map { unescaped($0).trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty && seen.insert($0).inserted }
+    }
+
+    /// `\{` と `\}` を `{` と `}` に直す。
+    public static func unescaped(_ text: String) -> String { text.replacing(/\\([{}])/) { $0.1 } }
+}
+
+/// スニペット内の `{date}` や `{?名前}` を展開する。
 public struct SnippetRenderer {
     public struct Output: Equatable {
         public let text: String
-        /// `{cursor}` の位置に戻すため、貼り付け後に左へ動かす文字数
+        /// `{cursor}` や未入力の値の位置に戻すため、貼り付け後に左へ動かす文字数
         public let cursorOffsetFromEnd: Int
     }
 
@@ -122,29 +221,52 @@ public struct SnippetRenderer {
         self.timeZone = timeZone
     }
 
-    public func render(_ template: String) -> Output {
-        // 1 回の走査で置き換えるので、クリップボードの中身が再展開されることはない
-        let pattern = /\{(clipboard|datetime|date|time|day|uuid|cursor)((?:\s+[a-z]+="[^"]*")*)\s*\}/
+    /// values は `{?名前}` に入れる値。値がないものはそのまま残す。
+    /// unfilled があれば、`{cursor}` よりも優先して、最初に出てくるその値を取り除いて、そこにカーソルを置く。
+    public func render(_ template: String, values: [String: String] = [:], unfilled: Set<String> = []) -> Output {
         var result = ""
         var cursor: Int?
+        var unfilledPosition: Int?
+        for part in Snippet.parts(of: template) {
+            if let placeholder = part.placeholder {
+                // 入力された値の中の {date} などは展開しない
+                if unfilledPosition == nil, unfilled.contains(placeholder) {
+                    unfilledPosition = result.count
+                } else {
+                    result += values[placeholder] ?? part.text
+                }
+            } else {
+                expand(part.text, into: &result, cursor: &cursor)
+            }
+        }
+        return Output(text: result, cursorOffsetFromEnd: (unfilledPosition ?? cursor).map { max(0, result.count - $0) } ?? 0)
+    }
+
+    private func expand(_ template: String, into result: inout String, cursor: inout Int?) {
+        // 1 回の走査で置き換えるので、クリップボードの中身が再展開されることはない
+        let pattern = /\\([{}])|\{(clipboard|datetime|date|time|day|uuid|cursor)((?:\s+[a-z]+="[^"]*")*)\s*\}/
         var rest = template[...]
         while let match = rest.firstMatch(of: pattern) {
             result += rest[..<match.range.lowerBound]
             rest = rest[match.range.upperBound...]
 
+            if let brace = match.1 {
+                result += brace
+                continue
+            }
+            guard let kind = match.2 else { continue }
             var attributes: [String: String] = [:]
-            for attribute in match.2.matches(of: /([a-z]+)="([^"]*)"/) {
+            for attribute in (match.3 ?? "").matches(of: /([a-z]+)="([^"]*)"/) {
                 attributes[String(attribute.1)] = String(attribute.2)
             }
-            switch match.1 {
+            switch kind {
             case "clipboard": result += clipboard
             case "uuid": result += UUID().uuidString
             case "cursor": cursor = cursor ?? result.count
-            case let kind: result += date(kind: String(kind), attributes: attributes)
+            default: result += date(kind: String(kind), attributes: attributes)
             }
         }
         result += rest
-        return Output(text: result, cursorOffsetFromEnd: cursor.map { max(0, result.count - $0) } ?? 0)
     }
 
     private func date(kind: String, attributes: [String: String]) -> String {
@@ -189,10 +311,14 @@ public struct KeywordTracker {
 
     public mutating func deleteBackward() { if !buffer.isEmpty { buffer.removeLast() } }
 
-    public mutating func type(_ text: String, snippets: [Snippet]) -> Snippet? {
+    public mutating func type(_ text: String) {
         buffer += text
         if buffer.count > Self.capacity { buffer = String(buffer.suffix(Self.capacity)) }
-        let match = snippets
+    }
+
+    /// 末尾がキーワードと一致するスニペット。複数あれば、キーワードの長いものを選ぶ。
+    public func match(in snippets: [Snippet]) -> Snippet? {
+        snippets
             .filter { snippet in
                 guard let keyword = snippet.keyword, !keyword.isEmpty, buffer.hasSuffix(keyword) else {
                     return false
@@ -203,7 +329,5 @@ public struct KeywordTracker {
                 return !(previous.isLetter || previous.isNumber)
             }
             .max { ($0.keyword?.count ?? 0) < ($1.keyword?.count ?? 0) }
-        if match != nil { reset() }
-        return match
     }
 }

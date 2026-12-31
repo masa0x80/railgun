@@ -9,7 +9,10 @@ final class LauncherModel {
     enum Screen {
         case root, clipboard, snippets, calendar, reminders, dictionary, scriptFolders
         case scriptOutput(ScriptCommand)
+        /// 絞り込むタグを選ぶ画面。戻ったときのために、スニペットの検索欄の内容を持つ
+        case snippetTags(query: String)
         case snippetForm(SnippetDraft)
+        case snippetInput(SnippetInput)
         case shortcutForm(ShortcutDraft)
         case eventForm(EventDraft)
         case reminderForm(ReminderDraft)
@@ -52,6 +55,15 @@ final class LauncherModel {
     var argumentValues: [String: [Int: String]] = [:]
     @ObservationIgnored var argumentOwner: String?
 
+    /// スニペットを絞り込んでいるタグ。nil ならすべてから探す
+    var snippetTag: String?
+    /// キーワードの付いたスニペットだけに絞り込んでいるか
+    var showsKeywordsOnly = false
+
+    /// スニペットの `{?名前}` に入れる値と、入力中の名前
+    var snippetValues: [String: String] = [:]
+    var focusedPlaceholder: String?
+
     /// 設定中のホットキーと、キー入力を待っているか
     var hotkeyDraft: Hotkey?
     var isRecordingHotkey = false
@@ -65,8 +77,8 @@ final class LauncherModel {
 
     var isList: Bool {
         switch screen {
-        case .root, .clipboard, .snippets, .calendar, .reminders, .dictionary, .scriptFolders, .confirmation: true
-        case .scriptOutput, .snippetForm, .shortcutForm, .eventForm, .reminderForm: false
+        case .root, .clipboard, .snippets, .calendar, .reminders, .dictionary, .scriptFolders, .snippetTags, .confirmation: true
+        case .scriptOutput, .snippetForm, .snippetInput, .shortcutForm, .eventForm, .reminderForm: false
         }
     }
 
@@ -74,7 +86,12 @@ final class LauncherModel {
 
     @ObservationIgnored let paths: AppPaths
     @ObservationIgnored private(set) var config = Config()
-    @ObservationIgnored var snippets: [Snippet] = []
+    @ObservationIgnored var snippets: [Snippet] = [] {
+        didSet {
+            if let snippetTag, !snippets.contains(where: { $0.tags.contains(snippetTag) }) { self.snippetTag = nil }
+            if !snippets.contains(where: { $0.keyword != nil }) { showsKeywordsOnly = false }
+        }
+    }
     /// 読み込めなかったスクリプトと、その理由
     @ObservationIgnored private var scriptProblems: [String] = []
     @ObservationIgnored private var usage: Usage
@@ -122,7 +139,8 @@ final class LauncherModel {
     @ObservationIgnored var copyClipboardItem: (_ item: ClipboardItem, _ keepsFormatting: Bool) -> Void = { _, _ in }
     /// クリップボードの内容を最前面のアプリに貼り付ける。権限がなければ false
     @ObservationIgnored var pasteCurrent: () -> Bool = { false }
-    @ObservationIgnored var pasteSnippet: (SnippetRenderer.Output) -> Bool = { _ in false }
+    /// deleting は、貼り付ける前に消す文字数（入力されたキーワードの長さ）
+    @ObservationIgnored var pasteSnippet: (_ output: SnippetRenderer.Output, _ deleting: Int) -> Bool = { _, _ in false }
     @ObservationIgnored var configDidChange: (Config) -> Void = { _ in }
 
     init(paths: AppPaths) {
@@ -209,6 +227,11 @@ final class LauncherModel {
     /// ランチャーを開くときに呼ぶ。画面を指定しなければ、前回閉じたときの画面と入力内容を復元する。
     func present(_ screen: Screen? = nil) {
         focusToken += 1
+        // スニペットは、いつもすべてから探せる状態で開く
+        (snippetTag, showsKeywordsOnly) = (nil, false)
+        if case .snippetTags = self.screen { pop() }
+        // 別の場所でキーワードの分の文字を消してしまわないよう、途中だった入力は取りやめる
+        if case .snippetInput(let input) = self.screen, input.isFromKeyword { pop() }
         guard let screen, !isShowing(screen) else {
             isShowingActions = false
             focusedField = .query
@@ -239,9 +262,21 @@ final class LauncherModel {
 
     func pop() {
         guard stack.count > 1 else { return }
-        if case .scriptOutput = screen { cancelScript() }
+        var restoredQuery = ""
+        switch screen {
+        case .scriptOutput: cancelScript()
+        case .snippets: (snippetTag, showsKeywordsOnly) = (nil, false)
+        case .snippetTags(let query): restoredQuery = query
+        default: break
+        }
         stack.removeLast()
         resetInput()
+        query = restoredQuery
+    }
+
+    /// Esc や Delete で 1 段階戻る。スニペットを絞り込んでいれば、先にそれを外す。
+    func goBack() {
+        if !clearKeywordFilter(), !clearSnippetTag() { pop() }
     }
 
     private func resetInput() {
@@ -256,8 +291,11 @@ final class LauncherModel {
     func escape() {
         if isShowingActions {
             isShowingActions = false
-        } else if stack.count > 1 {
+        } else if case .snippetInput(let input) = screen, input.isFromKeyword {
             pop()
+            hide()
+        } else if stack.count > 1 {
+            goBack()
         } else {
             // 入力内容は次に開いたときのために残す
             hide()
@@ -318,12 +356,13 @@ final class LauncherModel {
         case .root: rootItems()
         case .clipboard: clipboardItems()
         case .snippets: snippetItems()
+        case .snippetTags: snippetTagItems()
         case .calendar: calendarItems()
         case .reminders: reminderItems()
         case .dictionary: dictionaryItems()
         case .scriptFolders: scriptFolderItems()
         case .confirmation(let confirmation): confirmationItems(confirmation)
-        case .scriptOutput, .snippetForm, .shortcutForm, .eventForm, .reminderForm: []
+        case .scriptOutput, .snippetForm, .snippetInput, .shortcutForm, .eventForm, .reminderForm: []
         }
         if case .calendar = screen {
             selection = items.firstIndex { $0.id == selectedID } ?? currentEventIndex()
@@ -340,6 +379,7 @@ final class LauncherModel {
         if !query.isEmpty { return "「\(query)」に一致するものはありません" }
         return switch screen {
         case .clipboard: config.clipboard.enabled ? "コピーした内容がここに並びます" : "履歴は config.toml で無効になっています"
+        case .snippetTags: "タグの付いたスニペットはありません"
         case .reminders: "リマインダーはありません"
         case .calendar: "7 日以内の予定はありません"
         default: "項目がありません"
