@@ -256,6 +256,19 @@ private func temporaryDirectory() throws -> URL {
         #expect(renderer.render("x{cursor}").placesCursor && !renderer.render("x").placesCursor)
     }
 
+    @Test func shellKeywords() {
+        func fields(_ snippets: (keyword: String?, text: String)...) -> [String] {
+            ShellKeywords.text(for: snippets.map { Snippet(name: $0.text, text: $0.text, keyword: $0.keyword) })
+                .components(separatedBy: "\0")
+        }
+        #expect(fields(("gst", "git status"), (nil, "x"), ("gst", "あとのもの")) == ["gst", "1", "git status", "", ""])
+        #expect(fields(("w", "x {cursor} y")) == ["w", "", "x ", " y", ""])
+        #expect(fields(("e", "tail {cursor}")) == ["e", "", "tail ", "", ""])
+        #expect(fields(("r", "a {?x=@} {?y} {?z}")) == ["r", "", "a @ ", " ?z", ""])
+        #expect(fields(("d", "a {?x=@}")) == ["d", "", "a @", "", ""])
+        #expect(fields(("t", "{date format=\"yyyy\"}"), ("c", "{clipboard}")) == [""])
+    }
+
     @Test func readsDefaultValues() {
         let snippet = Snippet(name: "", text: #"{?a} {?a=1} {?a=2} {? b = x=y } {?c=} {?d=\{1\}} {?=e}"#)
         #expect(snippet.placeholders == ["a", "b", "c", "d"])

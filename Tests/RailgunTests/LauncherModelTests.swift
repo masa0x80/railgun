@@ -427,6 +427,20 @@ import Testing
         #expect(messages.isEmpty && model.snippets.map(\.name) == ["a", "c", "d"])
     }
 
+    @Test func writesKeywordsForShell() throws {
+        func keywords() throws -> String { try String(contentsOf: model.paths.shellKeywordsFile, encoding: .utf8) }
+        model.saveSnippet(.init(snippet: Snippet(name: "k", text: "git status", keyword: "gst"), isNew: true))
+        #expect(try keywords() == "gst\u{0}1\u{0}git status\u{0}\u{0}")
+        try "k = { keyword = 'gd', text = 'git diff' }\n".write(to: model.paths.snippetsFile, atomically: true, encoding: .utf8)
+        model.reloadIfChanged()
+        #expect(try keywords().hasPrefix("gd\u{0}"))
+        // 展開しない設定なら空にする
+        model.updateConfig { $0.snippetExpansion = false }
+        #expect(try keywords().isEmpty)
+        model.updateConfig { $0.snippetExpansion = true }
+        #expect(try !keywords().isEmpty)
+    }
+
     @Test func neverOverwritesBrokenSnippetsFile() throws {
         try "[broken".write(to: model.paths.snippetsFile, atomically: true, encoding: .utf8)
         #expect(!model.reloadFiles())

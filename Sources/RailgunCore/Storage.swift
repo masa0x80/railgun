@@ -28,6 +28,8 @@ public struct AppPaths: Sendable {
     public var scripts: URL { config.appendingPathComponent("scripts", isDirectory: true) }
     public var usageFile: URL { data.appendingPathComponent("usage.json") }
     public var windowFile: URL { data.appendingPathComponent("window.json") }
+    /// zsh で、キーワードに続けて Enter を押したときに使う一覧
+    public var shellKeywordsFile: URL { data.appendingPathComponent("shell-keywords") }
     public var clipboard: URL { data.appendingPathComponent("clipboard", isDirectory: true) }
 }
 

@@ -113,6 +113,17 @@ open "https://translate.google.com/?text=$1&tl=${2:-ja}"
 
 既定のアドホック署名では、ビルドし直すとアクセシビリティなどの権限を許可し直す必要があります。証明書があれば、名前を環境変数 `LOCAL_CODESIGN_IDENTITY` に設定しておくと、その証明書で署名するので避けられます。一度その証明書でインストールすれば、次からは環境変数のないシェルで実行しても同じ証明書を使います。1 回だけ変えるときは `make install CODESIGN_IDENTITY="Apple Development: ..."` とします。
 
+### zsh で Enter や Space だけで展開する
+
+Railgun は、キーワードの一覧を `~/Library/Application Support/Railgun/shell-keywords` に書き出します。`⏎` や `Space` を押したときに zsh のウィジェットでこれを読めば、`gst⏎` のように入力するだけで展開できます。1 件は次の 4 つの値で、それぞれの後に NUL が付きます。
+
+1. キーワード
+2. 展開してすぐ実行するなら `1`、続きを入力するもの（`{cursor}` や `{?名前}` があるもの）なら空
+3. カーソルの左側に入れる文字列
+4. カーソルの右側に入れる文字列
+
+`{date}` や `{clipboard}` のように使うときまで内容が決まらないものは、一覧に含みません。`snippetExpansion = false` にすると空になります。
+
 ## 設定
 
 `~/.config/railgun/config.toml`（初回起動時に作成）。保存すると自動で読み直します（スニペットのファイルも同じです）。スクリプトは Railgun を開くたびに読み直します。

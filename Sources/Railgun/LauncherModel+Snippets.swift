@@ -337,7 +337,22 @@ extension LauncherModel {
             notify("\(file.lastPathComponent) を更新できません: \(Self.describe(error))", true)
             return false
         }
+        writeShellKeywords()
         refresh()
         return true
+    }
+
+    /// シェルはこのファイルを Enter のたびに読むので、Railgun が動いていなくても展開できる。
+    func writeShellKeywords() {
+        let data = Data(ShellKeywords.text(for: config.snippetExpansion ? snippets : []).utf8)
+        let file = paths.shellKeywordsFile
+        guard (try? Data(contentsOf: file)) != data else { return }
+        do {
+            try FileManager.default.createDirectory(at: paths.data, withIntermediateDirectories: true)
+            try data.write(to: file, options: .atomic)
+            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+        } catch {
+            notify("シェル用のキーワードを書き出せません: \(Self.describe(error))", true)
+        }
     }
 }

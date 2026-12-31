@@ -304,6 +304,34 @@ public struct SnippetRenderer {
     }
 }
 
+/// シェルの入力行でキーワードを展開するための一覧。
+/// 1 件は「キーワード・すぐ実行するなら 1・カーソルの左側・右側」の 4 つで、それぞれの後に NUL を置く。
+public enum ShellKeywords {
+    public static func text(for snippets: [Snippet]) -> String {
+        let renderer = SnippetRenderer(clipboard: "")
+        var seen: Set<String> = []
+        return snippets.compactMap { snippet -> String? in
+            guard let keyword = snippet.keyword, !keyword.isEmpty, !dependsOnTime(snippet.text),
+                  seen.insert(keyword).inserted else { return nil }
+            // 初期値のない値は、貼り付けるときと同じように、最初の 1 つを消してカーソルを置く
+            var values = snippet.defaultValues
+            let unfilled = Set(snippet.placeholders.filter { values[$0] == nil })
+            for name in unfilled { values[name] = "?" + name }
+            let output = renderer.render(snippet.text, values: values, unfilled: unfilled)
+            let submits = snippet.placeholders.isEmpty && !output.placesCursor
+            return [
+                keyword, submits ? "1" : "", String(output.text.dropLast(output.cursorOffsetFromEnd)),
+                String(output.text.suffix(output.cursorOffsetFromEnd)),
+            ].map { $0 + "\0" }.joined()
+        }.joined()
+    }
+
+    /// 日付やクリップボードなど、使うときまで決まらないものは、前もって書き出せない。
+    private static func dependsOnTime(_ text: String) -> Bool {
+        text.contains(/\{(clipboard|datetime|date|time|day|uuid)[\s}]/)
+    }
+}
+
 /// 入力された文字列の末尾がスニペットのキーワードと一致したかを調べる。
 public struct KeywordTracker {
     private var typed: [(character: Character, time: TimeInterval)] = []

@@ -178,6 +178,7 @@ final class LauncherModel {
         clipboard.maxAge = TimeInterval(config.clipboard.maxDays) * 86400
         clipboard.prune()
         loadedContents = currentContents()
+        writeShellKeywords()
         configDidChange(config)
         refresh()
         return succeeded
