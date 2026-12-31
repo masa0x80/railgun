@@ -13,6 +13,26 @@ public struct OpenTab: Codable, Equatable, Sendable {
     public var panes: [Pane]?
     /// ブラウザーのウインドウで表示中のタブか
     public var isActive: Bool?
+    /// Rex で動いているエージェントなどの状態
+    public var status: Status?
+
+    public struct Status: Codable, Equatable, Sendable {
+        /// 1 つのタブに複数あるときは、先に書いたものを優先する
+        public enum State: String, Codable, CaseIterable, Sendable {
+            /// 許可や回答など、入力を待っている
+            case blocked
+            case error, working, done, idle
+        }
+
+        public var state: State
+        /// 何をしているか、何を待っているか
+        public var message: String
+
+        public init(state: State, message: String = "") {
+            self.state = state
+            self.message = message
+        }
+    }
 
     public struct Pane: Codable, Equatable, Sendable {
         public var id: String
@@ -82,6 +102,51 @@ public struct OpenTab: Codable, Equatable, Sendable {
             return OpenTab(
                 id: window.window_id, windowID: session.session_id, title: title,
                 detail: details.filter { !$0.isEmpty }.joined(separator: " · "), panes: panes)
+        }
+    }
+
+    /// セッションの各ペインで動くプログラムが知らせている状態を、まとめて取り出す Lua
+    public static let rexStatusScript = """
+        local records = {}
+        for _, window in ipairs((rex.session.view({}) or {}).windows or {}) do
+            for _, layer in ipairs(window.layers or {}) do
+                for _, block in ipairs(layer.blocks or {}) do
+                    local status = rex.call("block.method", { session_id = rex.session_id, block_id = block.block_id, method = "program_status" })
+                    for _, record in ipairs(status and status.records or {}) do
+                        records[#records + 1] = { block_id = block.block_id, state = record.state, msg = record.msg }
+                    end
+                end
+            end
+        end
+        return { count = #records, records = records }
+        """
+
+    /// `rexStatusScript` の結果を、ペインのあるタブに付ける。
+    public static func addingRexStatus(_ data: Data, to tabs: [OpenTab]) throws -> [OpenTab] {
+        struct Record: Decodable {
+            var block_id: String
+            var state: String
+            var msg: String?
+        }
+        struct List: Decodable {
+            var records: [Record]
+            enum CodingKeys: String, CodingKey { case count, records }
+
+            init(from decoder: any Decoder) throws {
+                let c = try decoder.container(keyedBy: CodingKeys.self)
+                // Lua の空の配列は {} になる
+                records = try c.decode(Int.self, forKey: .count) == 0 ? [] : c.decode([Record].self, forKey: .records)
+            }
+        }
+        let records = try JSONDecoder().decode(List.self, from: data).records
+        return tabs.map { tab in
+            var tab = tab
+            let ids = Set((tab.panes ?? []).map(\.id))
+            let statuses = records.filter { ids.contains($0.block_id) }.compactMap { record in
+                Status.State(rawValue: record.state).map { Status(state: $0, message: record.msg ?? "") }
+            }
+            tab.status = Status.State.allCases.lazy.compactMap { state in statuses.first { $0.state == state } }.first
+            return tab
         }
     }
 

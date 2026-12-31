@@ -66,7 +66,12 @@ nonisolated enum TabService {
         if app.source == .rex {
             let sessions = try OpenTab.rexSessionIDs(await rex(app, ["ls", "--json"]))
             var tabs: [OpenTab] = []
-            for session in sessions { tabs += try OpenTab.rexTabs(await rex(app, ["window", "ls", "-s", session, "--json"])) }
+            for session in sessions {
+                let found = try OpenTab.rexTabs(await rex(app, ["window", "ls", "-s", session, "--json"]))
+                // 状態が分からなくても、一覧は出せる
+                let status = try? await rex(app, ["do", "-s", session, "-e", OpenTab.rexStatusScript, "--json"])
+                tabs += status.flatMap { try? OpenTab.addingRexStatus($0, to: found) } ?? found
+            }
             return tabs
         }
         try await requestPermission(app)

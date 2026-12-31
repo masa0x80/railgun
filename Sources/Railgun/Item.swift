@@ -10,6 +10,8 @@ struct Item: Identifiable {
     var keywords = ""
     var subtitle = ""
     var accessory = ""
+    /// 右端に色付きで出す状態
+    var status: ItemStatus?
     var icon: ItemIcon
     var section = ""
     /// 終わった予定など、暗く表示する項目
@@ -25,6 +27,12 @@ struct Item: Identifiable {
     var opensScreen = false
     /// 先頭が ⏎、2 番目が ⌘⏎ で実行される
     var actions: [ItemAction]
+}
+
+struct ItemStatus {
+    var label: String
+    var symbol: String
+    var color: Color
 }
 
 enum Presentation {

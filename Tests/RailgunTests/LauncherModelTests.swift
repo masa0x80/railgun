@@ -127,6 +127,39 @@ import Testing
         #expect(model.items.isEmpty && model.emptyMessage == "開いているタブはありません")
     }
 
+    @Test func selectsTabWaitingForInput() async throws {
+        model.tabApps = { [TabApp(id: "Rex", name: "Rex", url: URL(fileURLWithPath: "/Applications/Rex.app"), source: .rex)] }
+        var states: [OpenTab.Status.State?] = [nil, .working, .done]
+        model.loadTabs = { _ in
+            states.enumerated().map { index, state in
+                var tab = OpenTab(id: "\(index)", windowID: "s", title: "tab\(index)")
+                tab.status = state.map { .init(state: $0) }
+                return tab
+            }
+        }
+        model.present(.tabs(.rex))
+        try await wait { model.loadingTabApps.isEmpty }
+        #expect(model.items.map(\.title) == ["tab0", "tab1", "tab2"] && model.selection == 0)
+        #expect(model.items.map { $0.status?.label } == [nil, "実行中", "完了"])
+
+        // 開き直したとき、前回の選択が残っていても、入力待ちのタブを選ぶ
+        model.selection = 1
+        states[2] = .blocked
+        model.present()
+        try await wait { model.loadingTabApps.isEmpty }
+        #expect(model.items.map(\.title) == ["tab2", "tab0", "tab1"] && model.items.map(\.section) == ["入力待ち", "Rex", "Rex"])
+        #expect(model.selectedItem?.title == "tab2")
+
+        // 読み込み中に選択を動かしたら、そのままにする
+        model.present()
+        model.selection = 2
+        try await wait { model.loadingTabApps.isEmpty }
+        #expect(model.selectedItem?.title == "tab1")
+
+        model.query = "入力待ち"
+        #expect(model.items.map(\.title) == ["tab2"])
+    }
+
     @Test func escapeGoesBackStepByStep() {
         model.push(.clipboard)
         model.escape()
@@ -1274,7 +1307,14 @@ import Testing
             }
         }
         model.loadTabs = { app in
-            if app.id == "Rex" { return [OpenTab(id: "w", windowID: "s", title: "railgun ‹ masa0x80", detail: "main · テストの実行")] }
+            if app.id == "Rex" {
+                return zip(["railgun ‹ masa0x80", "dotfiles ‹ masa0x80", "arep ‹ masa0x80", "mp ‹ masa0x80", "memo", "api"],
+                           [.working, .blocked, .done, .idle, nil, .error] as [OpenTab.Status.State?]).map { title, state in
+                    var tab = OpenTab(id: title, windowID: "s", title: title, detail: "main · テストの実行")
+                    tab.status = state.map { .init(state: $0, message: "Claude needs your permission to use Bash") }
+                    return tab
+                }
+            }
             return [
                 OpenTab(id: "0", windowID: "1", title: "Swift.org - Welcome to Swift.org", url: "https://www.swift.org/"),
                 OpenTab(id: "1", windowID: "1", title: "とても長いタイトルのページは、途中で切れて表示されます。そのときも右端のアプリの名前は残ります", url: "https://example.com/a/long/path"),
@@ -1301,7 +1341,7 @@ import Testing
         try await Task.sleep(for: .milliseconds(300))
         try await capture("tabs-browser-not-allowed")
         model.present(.tabs(.rex))
-        try await wait { model.items.count == 1 }
+        try await wait { model.items.count == 6 }
         try await Task.sleep(for: .milliseconds(300))
         try await capture("tabs-rex")
         model.present(.root)

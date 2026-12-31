@@ -307,6 +307,7 @@ private struct ItemRow: View {
             if let alias = item.alias { KeyCap(text: alias) }
             Spacer(minLength: 8)
             if let hotkey = item.hotkey { KeyCap(text: hotkey.symbol) }
+            if let status = item.status { StatusLabel(status: status) }
             Text(item.accessory).font(.caption).foregroundStyle(.secondary).lineLimit(1).fixedSize()
         }
         .opacity(item.isDimmed ? 0.4 : 1)
@@ -316,6 +317,20 @@ private struct ItemRow: View {
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+}
+
+private struct StatusLabel: View {
+    let status: ItemStatus
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Image(systemName: status.symbol)
+            Text(status.label)
+        }
+        .font(.caption.weight(.medium))
+        .foregroundStyle(status.color)
+        .fixedSize()
     }
 }
 
@@ -491,6 +506,12 @@ private struct TabPreviewView: View {
                 Text(tab.title).font(.title3.weight(.semibold))
                 if !tab.subtitle.isEmpty {
                     Text(tab.subtitle).font(.callout).foregroundStyle(.secondary).lineLimit(2).textSelection(.enabled)
+                }
+                if let status = tab.status {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        StatusLabel(status: LauncherModel.status(status))
+                        Text(status.message).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                    }
                 }
                 Divider()
                 if let preview {

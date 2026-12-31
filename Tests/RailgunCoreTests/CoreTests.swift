@@ -720,6 +720,19 @@ private func temporaryDirectory() throws -> URL {
         ])
     }
 
+    @Test func addsRexStatusToTabs() throws {
+        let tabs = [["1", "2"], ["3"], ["4"]].map { ids in
+            OpenTab(id: ids[0], windowID: "s", title: "", panes: ids.map { .init(id: $0, label: "") })
+        }
+        let json = #"""
+            {"count": 4, "records": [{"block_id": "1", "state": "done"}, {"block_id": "2", "state": "blocked", "msg": "許可"},
+                {"block_id": "3", "state": "working"}, {"block_id": "4", "state": "未知"}]}
+            """#
+        #expect(try OpenTab.addingRexStatus(Data(json.utf8), to: tabs).map(\.status)
+            == [.init(state: .blocked, message: "許可"), .init(state: .working), nil])
+        #expect(try OpenTab.addingRexStatus(Data(#"{"count": 0, "records": {}}"#.utf8), to: tabs) == tabs)
+    }
+
     @Test func readsColoredScreen() {
         let screen = TerminalScreen(
             "古い行\r\n\u{1B}[0m\u{1B}[1m\u{1B}[38;5;2mA\u{1B}[0m \u{1B}[38;2;1;2;3;48:2::4:5:6mB\r\n\u{1B}[0;7mC\u{1B}[27m\u{F03A4}漢\u{1B}]8;;https://a\u{1B}\\D\r\n\u{1B}[0m  \r\n",

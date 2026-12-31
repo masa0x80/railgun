@@ -7,6 +7,7 @@ extension LauncherModel {
 
     /// アプリごとに並行して読み込み、終わったものから表示する。それまでは前回の一覧を出しておく。
     func reloadTabs(_ source: TabSource) {
+        let openedID = selectedItem?.id
         for app in tabApps(source) where loadingTabApps.insert(app.id).inserted {
             Task {
                 do {
@@ -15,8 +16,24 @@ extension LauncherModel {
                     tabResults[app.id] = .failure(error)
                 }
                 loadingTabApps.remove(app.id)
-                if case .tabs = screen { refresh() }
+                guard case .tabs(let current) = screen else { return }
+                // 前回の選択が残っていても、入力を待っているタブがあれば選ぶ。読み込み中に選択を動かしていたら、そのままにする
+                let isUntouched = current == source && selectedItem?.id == openedID
+                refresh()
+                if isUntouched, query.isEmpty, items.first?.section == Self.waitingSection { selection = 0 }
             }
+        }
+    }
+
+    private static let waitingSection = "入力待ち"
+
+    static func status(_ status: OpenTab.Status) -> ItemStatus {
+        switch status.state {
+        case .blocked: ItemStatus(label: waitingSection, symbol: "exclamationmark.bubble.fill", color: .iconAmber)
+        case .error: ItemStatus(label: "エラー", symbol: "xmark.octagon.fill", color: .iconRed)
+        case .working: ItemStatus(label: "実行中", symbol: "circle.dotted", color: .iconBlue)
+        case .done: ItemStatus(label: "完了", symbol: "checkmark.circle.fill", color: .iconGreen)
+        case .idle: ItemStatus(label: "待機中", symbol: "circle", color: .iconGray)
         }
     }
 
@@ -29,12 +46,15 @@ extension LauncherModel {
             case .success(let tabs):
                 for tab in tabs {
                     // タイトルに一致したものを先に、URL やアプリの名前も含めて一致したものを後に出す
-                    let text = [tab.title, tab.subtitle, tab.url ?? "", app.name].joined(separator: " ")
+                    let text = [tab.title, tab.subtitle, tab.url ?? "", app.name, tab.status.map { Self.status($0).label } ?? ""].joined(separator: " ")
                     guard let score = FuzzyMatcher.score(query: query, candidates: [tab.title])
                         ?? (matchesText(query, text) ? 0 : nil) else { continue }
                     var item = tabItem(tab, in: app)
+                    let isWaiting = query.isEmpty && tab.status?.state == .blocked
+                    if isWaiting { item.section = Self.waitingSection }
                     if !query.isEmpty { item.section = "検索結果" }
-                    found.append((item, score))
+                    // 入力を待っているものを上に集める
+                    found.append((item, isWaiting ? .max : score))
                 }
             case .failure(let error) where query.isEmpty:
                 problems.append(tabProblemItem(error, in: app))
@@ -67,7 +87,7 @@ extension LauncherModel {
         }
         return Item(
             id: "tab:\(app.id):\(tab.windowID):\(tab.id)", title: tab.title, subtitle: tab.subtitle,
-            accessory: app.source == .browser ? app.name : "",
+            accessory: app.source == .browser ? app.name : "", status: tab.status.map(Self.status),
             icon: .file(app.url.path), section: app.name,
             detail: ItemDetail(tab: (tab, app)), actions: actions)
     }
