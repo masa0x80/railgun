@@ -7,6 +7,9 @@ import SwiftUI
 final class LauncherPanel: NSPanel {
     static let size = NSSize(width: 920, height: 600)
 
+    /// 指定すると、開いている間だけ英字の入力に切り替える
+    var inputSource: InputSourceSwitcher?
+
     private let model: LauncherModel
     private var keyMonitor: Any?
 
@@ -42,8 +45,10 @@ final class LauncherPanel: NSPanel {
 
     func show() {
         // すでに表示中なら、利用者が動かした位置のままにする
-        if !isVisible { place() }
+        let isOpening = !isVisible
+        if isOpening { place() }
         makeKeyAndOrderFront(nil)
+        if isOpening { inputSource?.useASCII() }
         // 前回の入力を選択しておき、そのまま打てば置き換わるようにする
         if model.isList, let editor = firstResponder as? NSTextView, editor.isFieldEditor {
             editor.selectAll(nil)
@@ -81,6 +86,7 @@ final class LauncherPanel: NSPanel {
             self.placedOrigin = frame.origin
             try? JSONFile.write(offset, to: model.paths.windowFile)
         }
+        inputSource?.restore()
         super.orderOut(sender)
     }
 

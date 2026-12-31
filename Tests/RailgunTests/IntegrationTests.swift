@@ -406,6 +406,39 @@ import Testing
         #expect(hidden)
     }
 
+    /// 実際の入力ソースは変えずに、切り替えの順番だけを確かめる。
+    @Test func usesASCIIInputWhileOpen() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let panel = LauncherPanel(model: LauncherModel(paths: AppPaths(config: directory, data: directory)))
+        let switcher = InputSourceSwitcher()
+        var current = "japanese"
+        switcher.current = { current }
+        switcher.ascii = { "abc" }
+        switcher.select = { current = $0 }
+        panel.inputSource = switcher
+
+        panel.show()
+        #expect(current == "abc")
+        panel.orderOut(nil)
+        #expect(current == "japanese")
+
+        // 開いている間に自分で切り替えたら、開き直しの操作でも閉じるときも変えない
+        panel.show()
+        current = "japanese"
+        panel.show()
+        #expect(current == "japanese")
+        current = "other"
+        panel.orderOut(nil)
+        #expect(current == "other")
+
+        // もともと英字なら、閉じたあとも英字のまま
+        current = "abc"
+        panel.show()
+        panel.orderOut(nil)
+        #expect(current == "abc")
+    }
+
     /// ブラウザーの代わりを用意して、一覧の取り出しと、選んだタブの切り替えを確かめる。
     @Test func browserScriptListsAndShowsTabs() throws {
         let context = try #require(JSContext())

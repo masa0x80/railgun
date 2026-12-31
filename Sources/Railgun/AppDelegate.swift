@@ -51,6 +51,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     /// モデルと OS の機能をつなぐ。
     private func connect() {
+        panel.inputSource = InputSourceSwitcher()
         model.hide = { [weak self] in self?.panel.orderOut(nil) }
         model.notify = { [weak self] in self?.hud.show($0, isError: $1) }
         model.calendarAccess = { [calendar] in calendar.access }
