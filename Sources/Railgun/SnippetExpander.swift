@@ -2,27 +2,23 @@ import AppKit
 import Carbon.HIToolbox
 import RailgunCore
 
-/// 他のアプリでの入力を監視し、キーワードに続けて ⌃⏎ が押されたらスニペットに置き換える。
+/// 他のアプリでの入力を監視し、キーワードに続けて ⌃⏎ か ⌃⇧⏎（⌘⇧⏎ も同じ）が押されたらスニペットに置き換える。
 /// 入力内容は末尾 100 文字をメモリに置くだけで、保存も送信もしない。
 final class SnippetExpander {
     var snippets: () -> [Snippet] = { [] }
     var isPaused: () -> Bool = { false }
-    var onExpand: (Snippet) -> Void = { _ in }
+    /// submits は、貼り付けた後に Enter も入力するか（⌃⏎ なら true、⌃⇧⏎ なら false）
+    var onExpand: (_ snippet: Snippet, _ submits: Bool) -> Void = { _, _ in }
 
     private var tracker = KeywordTracker()
-    private let trigger = HotkeyCenter(signature: 0x5241_4958) // "RAIX"
-    /// ⌃⏎ で展開するスニペット。他のアプリの ⌃⏎ を奪わないよう、これがある間だけホットキーを登録する
-    private(set) var pending: Snippet? {
-        didSet {
-            guard (pending == nil) != (oldValue == nil) else { return }
-            trigger.unregisterAll()
-            guard pending != nil else { return }
-            for keyCode in [kVK_Return, kVK_ANSI_KeypadEnter] {
-                guard let hotkey = Hotkey(keyCode: UInt32(keyCode), modifiers: UInt32(controlKey)) else { continue }
-                _ = trigger.register(hotkey) { [weak self] in self?.expand() }
-            }
-        }
-    }
+    /// 展開を待っているスニペット。
+    private(set) var pending: Snippet? { didSet { updateTrigger() } }
+    /// 展開に使った ⏎ が、まだ押されているか
+    private var isTriggerHeld = false { didSet { updateTrigger() } }
+    /// ⌃⏎ と ⌃⇧⏎ を受け取り、他のアプリに渡さない。⌃⏎ は macOS の「コンテキストメニューを表示」と重なり、
+    /// 通常のホットキーでは受け取れない。他のアプリのキー操作を奪わないよう、必要な間だけ有効にする
+    private var triggerTap: CFMachPort?
+    private var triggerSource: CFRunLoopSource?
     private var tap: CFMachPort?
     private var source: CFRunLoopSource?
     private var retryTimer: Timer?
@@ -54,9 +50,20 @@ final class SnippetExpander {
         retryTimer = nil
         if let source { CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes) }
         if let tap { CFMachPortInvalidate(tap) }
+        if let triggerSource { CFRunLoopRemoveSource(CFRunLoopGetMain(), triggerSource, .commonModes) }
+        if let triggerTap { CFMachPortInvalidate(triggerTap) }
         source = nil
         tap = nil
+        triggerSource = nil
+        triggerTap = nil
+        isTriggerHeld = false
         reset()
+    }
+
+    private func updateTrigger() {
+        guard let triggerTap else { return }
+        let isNeeded = pending != nil || isTriggerHeld
+        if CGEvent.tapIsEnabled(tap: triggerTap) != isNeeded { CGEvent.tapEnable(tap: triggerTap, enable: isNeeded) }
     }
 
     private func reset() {
@@ -64,10 +71,28 @@ final class SnippetExpander {
         pending = nil
     }
 
-    func expand() {
-        guard let snippet = pending else { return }
-        reset()
-        if !isPaused() { onExpand(snippet) }
+    fileprivate enum Trigger: Sendable {
+        case press(submits: Bool, isRepeat: Bool)
+        case release
+    }
+
+    /// 他のアプリに渡さず、ここで使うなら true。
+    fileprivate func handle(_ trigger: Trigger) -> Bool {
+        switch trigger {
+        case .press(_, isRepeat: true):
+            // 押し続けたときの 2 回目以降で、メニューなどが開かないようにする
+            return isTriggerHeld
+        case .press(let submits, isRepeat: false):
+            isTriggerHeld = false
+            guard let snippet = pending, !isPaused() else { return false }
+            isTriggerHeld = true
+            reset()
+            onExpand(snippet, submits)
+            return true
+        case .release:
+            defer { isTriggerHeld = false }
+            return isTriggerHeld
+        }
     }
 
     private func install() -> Bool {
@@ -82,12 +107,21 @@ final class SnippetExpander {
         source = CFMachPortCreateRunLoopSource(nil, tap, 0)
         CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
         CGEvent.tapEnable(tap: tap, enable: true)
+
+        triggerTap = CGEvent.tapCreate(
+            tap: .cgSessionEventTap, place: .headInsertEventTap, options: .defaultTap,
+            eventsOfInterest: CGEventMask(1 << CGEventType.keyDown.rawValue) | CGEventMask(1 << CGEventType.keyUp.rawValue),
+            callback: snippetTriggerCallback, userInfo: Unmanaged.passUnretained(self).toOpaque())
+        if let triggerTap {
+            triggerSource = CFMachPortCreateRunLoopSource(nil, triggerTap, 0)
+            CFRunLoopAddSource(CFRunLoopGetMain(), triggerSource, .commonModes)
+        }
+        updateTrigger()
         return true
     }
 
     fileprivate enum Input: Sendable {
         case tapDisabled
-        case trigger
         case reset
         case deleteBackward
         case text(String)
@@ -97,9 +131,6 @@ final class SnippetExpander {
         switch input {
         case .tapDisabled:
             if let tap { CGEvent.tapEnable(tap: tap, enable: true) }
-        case .trigger:
-            // ホットキーとして届くので、ここでは一致した状態を保つだけにする
-            break
         case .reset:
             reset()
         case .deleteBackward:
@@ -133,9 +164,6 @@ nonisolated func snippetTapCallback(
     switch type {
     case .tapDisabledByTimeout, .tapDisabledByUserInput:
         input = .tapDisabled
-    case .keyDown where event.flags.intersection([.maskCommand, .maskControl, .maskAlternate, .maskShift]) == .maskControl
-        && [kVK_Return, kVK_ANSI_KeypadEnter].contains(Int(event.getIntegerValueField(.keyboardEventKeycode))):
-        input = .trigger
     case .keyDown where !event.flags.isDisjoint(with: [.maskCommand, .maskControl]):
         input = .reset
     case .keyDown:
@@ -161,4 +189,33 @@ nonisolated func snippetTapCallback(
         Unmanaged<SnippetExpander>.fromOpaque(pointer).takeUnretainedValue().handle(input)
     }
     return passthrough
+}
+
+/// 展開のキーなら nil を返し、他のアプリやシステムに渡さない。
+nonisolated func snippetTriggerCallback(
+    _: CGEventTapProxy, type: CGEventType, event: CGEvent, context: UnsafeMutableRawPointer?
+) -> Unmanaged<CGEvent>? {
+    let passthrough = Unmanaged.passUnretained(event)
+    guard let context, type == .keyDown || type == .keyUp,
+          event.getIntegerValueField(.eventSourceUserData) != Paster.eventMarker,
+          [kVK_Return, kVK_ANSI_KeypadEnter].contains(Int(event.getIntegerValueField(.keyboardEventKeycode)))
+    else { return passthrough }
+
+    let trigger: SnippetExpander.Trigger
+    if type == .keyUp {
+        trigger = .release
+    } else {
+        let isRepeat = event.getIntegerValueField(.keyboardEventAutorepeat) != 0
+        switch event.flags.intersection([.maskCommand, .maskControl, .maskAlternate, .maskShift]) {
+        case .maskControl: trigger = .press(submits: true, isRepeat: isRepeat)
+        case [.maskControl, .maskShift], [.maskCommand, .maskShift]: trigger = .press(submits: false, isRepeat: isRepeat)
+        default: return passthrough
+        }
+    }
+    let address = UInt(bitPattern: context)
+    let isConsumed = MainActor.assumeIsolated {
+        guard let pointer = UnsafeRawPointer(bitPattern: address) else { return false }
+        return Unmanaged<SnippetExpander>.fromOpaque(pointer).takeUnretainedValue().handle(trigger)
+    }
+    return isConsumed ? nil : passthrough
 }

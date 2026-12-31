@@ -167,7 +167,7 @@ public struct Config: Equatable, Sendable, Codable {
     public var shortcuts: [String: Shortcut] = [:]
     public var scriptDirectories = ["~/.config/railgun/scripts"]
     public var clipboard = Clipboard()
-    /// キーワードに続けて ⌃⏎ を押したときに展開するか
+    /// キーワードに続けて ⌃⏎ か ⌃⇧⏎ を押したときに展開するか
     public var snippetExpansion = true
 
     public init() {}

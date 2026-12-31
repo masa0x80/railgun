@@ -23,20 +23,13 @@ import Testing
             MemoryLayout<EventHotKeyID>.size, &id)
         SendEventToEventTarget(event, GetApplicationEventTarget())
         #expect(fired == 1)
-
-        // 後から作った別の HotkeyCenter があっても、登録した側に届く
-        let other = HotkeyCenter(signature: 0x5445_5354)
-        defer { other.unregisterAll() }
-        try #require(other.register(try #require(Hotkey("cmd+ctrl+option+shift+f11"))) { fired += 100 })
-        SendEventToEventTarget(event, GetApplicationEventTarget())
-        #expect(fired == 2)
     }
 
     @Test func keyTapExpandsKeywordAndIgnoresOwnEvents() throws {
         let expander = SnippetExpander()
         var expanded: [String] = []
         expander.snippets = { [Snippet(name: "sig", text: "x", keyword: ";s")] }
-        expander.onExpand = { expanded.append($0.name) }
+        expander.onExpand = { expanded.append($0.name + ($1 ? "⏎" : "")) }
 
         func send(_ text: String, keyCode: CGKeyCode = 0, flags: CGEventFlags = [], marked: Bool = false) throws {
             let event = try #require(CGEvent(keyboardEventSource: nil, virtualKey: keyCode, keyDown: true))
@@ -57,13 +50,36 @@ import Testing
         let isASCII = pointer.map { CFBooleanGetValue(Unmanaged<CFBoolean>.fromOpaque($0).takeUnretainedValue()) } ?? true
         try send(";")
         try send("s")
-        // キーワードだけでは展開せず、⌃⏎ を待つ
+        // キーワードだけでは展開せず、⌃⏎ か ⌃⇧⏎ を待つ
         #expect(expanded.isEmpty && (expander.pending != nil) == isASCII)
-        try send("\r", keyCode: 36, flags: .maskControl)
-        #expect((expander.pending != nil) == isASCII)
-        expander.expand()
-        expander.expand()
-        #expect(expanded == (isASCII ? ["sig"] : []) && expander.pending == nil)
+        // 展開のキーだけを受け取り、押し続けた分と離した分も他のアプリに渡さない
+        func trigger(_ flags: CGEventFlags, isDown: Bool = true, isRepeat: Bool = false, marked: Bool = false) throws -> Bool {
+            let event = try #require(CGEvent(keyboardEventSource: nil, virtualKey: 36, keyDown: isDown))
+            event.flags = flags
+            event.setIntegerValueField(.keyboardEventAutorepeat, value: isRepeat ? 1 : 0)
+            if marked { event.setIntegerValueField(.eventSourceUserData, value: Paster.eventMarker) }
+            let proxy = try #require(OpaquePointer(bitPattern: 1))
+            return snippetTriggerCallback(
+                proxy, type: isDown ? .keyDown : .keyUp, event: event,
+                context: Unmanaged.passUnretained(expander).toOpaque()) == nil
+        }
+        #expect(try !trigger([]) && !trigger(.maskShift) && !trigger(.maskControl, marked: true))
+        #expect(expanded.isEmpty)
+        #expect(try trigger(.maskControl) == isASCII)
+        #expect(try trigger(.maskControl, isRepeat: true) == isASCII)
+        #expect(try !trigger([], marked: true))
+        #expect(try trigger(.maskControl, isDown: false) == isASCII)
+        // キーワードの直後でなければ、他のアプリの ⌃⏎ を奪わない
+        #expect(try !trigger(.maskControl) && !trigger(.maskControl, isRepeat: true) && !trigger(.maskControl, isDown: false))
+        #expect(expanded == (isASCII ? ["sig⏎"] : []) && expander.pending == nil)
+        for flags in [[.maskControl, .maskShift], [.maskCommand, .maskShift]] as [CGEventFlags] {
+            expanded = []
+            try send(";")
+            try send("s")
+            #expect(try trigger(flags) == isASCII)
+            #expect(expanded == (isASCII ? ["sig"] : []))
+            #expect(try trigger([], isDown: false) == isASCII)
+        }
         // 続けて別の文字や改行を入力したら、取りやめる
         for (text, keyCode) in [("x", 0), ("\r", 36)] as [(String, CGKeyCode)] {
             try send(";")

@@ -93,10 +93,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         paster.onPasteboardWrite = { [weak self] in self?.monitor.ignoreCurrentContents() }
         expander.snippets = { [weak self] in self?.model.snippets ?? [] }
         expander.isPaused = { [weak self] in self?.panel.isKeyWindow ?? true }
-        expander.onExpand = { [weak self] snippet in
+        expander.onExpand = { [weak self] snippet, submits in
             guard let self, !self.model.requestInput(for: snippet) else { return }
+            let output = self.model.render(snippet)
+            // {cursor} があれば続きを入力するので、Enter は送らない
             self.paster.pasteTemporarily(
-                self.model.render(snippet), deleting: snippet.keyword?.count ?? 0, delay: .milliseconds(50))
+                output, deleting: snippet.keyword?.count ?? 0, submits: submits && !output.placesCursor,
+                delay: .milliseconds(50))
         }
     }
 

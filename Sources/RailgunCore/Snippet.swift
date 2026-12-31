@@ -207,6 +207,8 @@ public struct SnippetRenderer {
         public let text: String
         /// `{cursor}` や未入力の値の位置に戻すため、貼り付け後に左へ動かす文字数
         public let cursorOffsetFromEnd: Int
+        /// カーソルの位置が決められているか。末尾のこともある
+        public let placesCursor: Bool
     }
 
     public var clipboard: String
@@ -239,7 +241,9 @@ public struct SnippetRenderer {
                 expand(part.text, into: &result, cursor: &cursor)
             }
         }
-        return Output(text: result, cursorOffsetFromEnd: (unfilledPosition ?? cursor).map { max(0, result.count - $0) } ?? 0)
+        let position = unfilledPosition ?? cursor
+        return Output(
+            text: result, cursorOffsetFromEnd: position.map { result.count - $0 } ?? 0, placesCursor: position != nil)
     }
 
     private func expand(_ template: String, into result: inout String, cursor: inout Int?) {

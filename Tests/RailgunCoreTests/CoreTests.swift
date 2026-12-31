@@ -235,11 +235,11 @@ private func temporaryDirectory() throws -> URL {
         #expect(renderer.render("${V/{?p}/{?r}}", values: ["p": "a", "r": "{?p}"]).text == "${V/a/{?p}}")
         // 入力した値の中は展開しない。値がないものは残す
         #expect(renderer.render("{day} {?a}{cursor} {?b}", values: ["a": "{date}{cursor}"])
-            == .init(text: "Thursday {date}{cursor} {?b}", cursorOffsetFromEnd: 5))
+            == .init(text: "Thursday {date}{cursor} {?b}", cursorOffsetFromEnd: 5, placesCursor: true))
         // 波かっこそのものは \{ と \} で書く
         #expect(names(#"\{?a} {?b\} {?c\}\{d}"#) == ["c}{d"])
         #expect(renderer.render(#"\{?a\} \{date} \\{ {?c\}\{d}{cursor}{}"#, values: ["c}{d": #"\{"#])
-            == .init(text: #"{?a} {date} \{ \{{}"#, cursorOffsetFromEnd: 2))
+            == .init(text: #"{?a} {date} \{ \{{}"#, cursorOffsetFromEnd: 2, placesCursor: true))
     }
 
     @Test func placesCursorAtFirstUnfilledValue() {
@@ -253,6 +253,7 @@ private func temporaryDirectory() throws -> URL {
         // {cursor} より優先し、未入力がなければ {cursor} に従う
         #expect(offset("{cursor}x {?a} y", ["a"]) == 2)
         #expect(offset("{cursor}x {?a} y", []) == 6)
+        #expect(renderer.render("x{cursor}").placesCursor && !renderer.render("x").placesCursor)
     }
 
     @Test func readsDefaultValues() {
@@ -270,7 +271,7 @@ private func temporaryDirectory() throws -> URL {
     }
 
     @Test func tracksCursor() {
-        #expect(renderer.render("ab{cursor}cd👨‍👩‍👧") == .init(text: "abcd👨‍👩‍👧", cursorOffsetFromEnd: 3))
+        #expect(renderer.render("ab{cursor}cd👨‍👩‍👧") == .init(text: "abcd👨‍👩‍👧", cursorOffsetFromEnd: 3, placesCursor: true))
         #expect(renderer.render("abc").cursorOffsetFromEnd == 0)
     }
 

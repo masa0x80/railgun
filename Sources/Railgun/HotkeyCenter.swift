@@ -3,13 +3,11 @@ import RailgunCore
 
 /// 他のアプリが最前面でも効くショートカット。Carbon の API は特別な権限を必要としない。
 final class HotkeyCenter {
-    /// 複数作ったとき、互いのホットキーを区別する
-    private let signature: OSType
+    private static let signature: OSType = 0x5241_494C // "RAIL"
     private var references: [EventHotKeyRef] = []
     private var handlers: [UInt32: () -> Void] = [:]
 
-    init(signature: OSType = 0x5241_494C) { // "RAIL"
-        self.signature = signature
+    init() {
         var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
         InstallEventHandler(GetApplicationEventTarget(), hotkeyCallback, 1, &spec,
                             Unmanaged.passUnretained(self).toOpaque(), nil)
@@ -26,7 +24,7 @@ final class HotkeyCenter {
         let id = UInt32(handlers.count + 1)
         var reference: EventHotKeyRef?
         let status = RegisterEventHotKey(
-            hotkey.keyCode, hotkey.modifiers, EventHotKeyID(signature: signature, id: id),
+            hotkey.keyCode, hotkey.modifiers, EventHotKeyID(signature: Self.signature, id: id),
             GetApplicationEventTarget(), 0, &reference)
         guard status == noErr, let reference else { return false }
         references.append(reference)
@@ -34,12 +32,7 @@ final class HotkeyCenter {
         return true
     }
 
-    /// 自分が登録したものでなければ false を返し、他の HotkeyCenter に任せる。
-    fileprivate func fire(_ id: UInt32, signature: OSType) -> Bool {
-        guard signature == self.signature, let handler = handlers[id] else { return false }
-        handler()
-        return true
-    }
+    fileprivate func fire(_ id: UInt32) { handlers[id]?() }
 }
 
 private nonisolated func hotkeyCallback(
@@ -51,12 +44,12 @@ private nonisolated func hotkeyCallback(
         event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID), nil,
         MemoryLayout<EventHotKeyID>.size, nil, &hotkeyID)
     guard status == noErr else { return status }
-    let (id, signature) = (hotkeyID.id, hotkeyID.signature)
+    let id = hotkeyID.id
     let address = UInt(bitPattern: context)
     // Carbon のイベントはメインスレッドで届く
-    let isHandled = MainActor.assumeIsolated {
-        guard let pointer = UnsafeRawPointer(bitPattern: address) else { return false }
-        return Unmanaged<HotkeyCenter>.fromOpaque(pointer).takeUnretainedValue().fire(id, signature: signature)
+    MainActor.assumeIsolated {
+        guard let pointer = UnsafeRawPointer(bitPattern: address) else { return }
+        Unmanaged<HotkeyCenter>.fromOpaque(pointer).takeUnretainedValue().fire(id)
     }
-    return isHandled ? noErr : OSStatus(eventNotHandledErr)
+    return noErr
 }
