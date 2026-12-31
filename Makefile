@@ -15,7 +15,7 @@ app:
 	mkdir -p $(APP)/Contents/MacOS $(APP)/Contents/Resources
 	cp "$$(swift build -c release --show-bin-path)/Railgun" $(APP)/Contents/MacOS/
 	cp Resources/Info.plist $(APP)/Contents/
-	cp Resources/Assets.car Resources/AppIcon.icns $(APP)/Contents/Resources/
+	cp Resources/Assets.car Resources/AppIcon.icns Resources/railgun.zsh Resources/railgun.lua $(APP)/Contents/Resources/
 	codesign --force --sign "$(CODESIGN_IDENTITY)" $(APP)
 
 # AppIcon.icon を直したときだけ実行する（Xcode が必要）。結果の Assets.car と AppIcon.icns もコミットする

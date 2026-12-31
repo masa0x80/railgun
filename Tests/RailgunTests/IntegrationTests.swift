@@ -121,6 +121,48 @@ import Testing
         #expect(count == 0)
     }
 
+    /// 入力行の内容とキーの処理を渡し、結果の「左側^右側」を調べる。zle の動作は関数で代用する。
+    @Test func zshWidgetsExpandKeywords() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("railgun-keywords-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: file) }
+        let snippets = [
+            ("gst", "git status"), ("ga", "git add {cursor}"), ("w", "x {cursor} y"), ("b", "bookmark"), ("gc!", "git commit --amend"),
+            ("G", "| rg {cursor}"), ("N2", "2>/dev/null"), ("GH", "$(git fzf)"),
+        ].map { Snippet(name: $0.0, text: $0.1, keyword: $0.0) }
+        try ShellKeywords.text(for: snippets).write(to: file, atomically: true, encoding: .utf8)
+        let cases: [(key: String, line: String, expected: String)] = [
+            ("accept-line", "gst", "git status^ RUN"), ("accept-line", "ga", "git add ^"), ("accept-line", "w", "x ^ y"),
+            ("accept-line", "gc!", "git commit --amend^ RUN"), ("accept-line", "foo", "foo^ RUN"), ("accept-line", "", "^ RUN"),
+            ("accept-line", "git switch b", "git switch b^ RUN"), ("accept-line", "cd x && gst", "cd x && git status^ RUN"),
+            ("accept-line", "echo $(gst", "echo $(gst^ RUN"), ("accept-line", "ls N2", "ls 2>/dev/null^ RUN"),
+            ("accept-line", "git show GH", "git show $(git fzf)^ RUN"), ("accept-line", "G", "G^ RUN"),
+            ("accept-line", "echo \"a N2", "echo \"a N2^ RUN"), ("accept-line", "# a N2", "# a N2^ RUN"), ("accept-line", "gst ", "gst ^ RUN"),
+            ("space", "gst", "git status ^"), ("space", "ga", "git add ^"), ("space", "ls G", "ls | rg ^"), ("space", "ls b", "ls b ^"),
+            ("literal-space", "gst", "gst ^"), ("expand", "gst", "git status^"), ("expand", "foo", "foo^ RUN"),
+        ]
+        let script = """
+            source $1 || exit 1; shift
+            zle() { case $1 in accept-line) run=' RUN';; self-insert) LBUFFER+=' ';; esac }
+            for key line in "$@"; do
+              CONTEXT=start LBUFFER=$line RBUFFER= run=
+              railgun-$key
+              print -r -- "$LBUFFER^$RBUFFER$run"
+            done
+            """
+        let widget = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../Resources/railgun.zsh")
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/zsh")
+        process.arguments = ["-f", "-c", script, "zsh", widget.standardizedFileURL.path] + cases.flatMap { [$0.key, $0.line] }
+        process.environment = ["RAILGUN_KEYWORDS": file.path, "LANG": "ja_JP.UTF-8"]
+        let output = Pipe()
+        process.standardOutput = output
+        try process.run()
+        let lines = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self).split(separator: "\n").map(String.init)
+        process.waitUntilExit()
+        try #require(process.terminationStatus == 0 && lines.count == cases.count)
+        for (line, test) in zip(lines, cases) { #expect(line == test.expected, "\(test.key): \(test.line)") }
+    }
+
     nonisolated struct Key: Sendable {
         var text = ""
         var keyCode: CGKeyCode = 0

@@ -102,6 +102,48 @@ open "https://translate.google.com/?text=$1&tl=${2:-ja}"
 
 ファイルを分けるときは、`config.toml` の `snippetFiles` にパスを並べます。画面で編集や削除をすると、そのスニペットが書かれているファイルに反映します。新しく作るときは保存先を選べます。同じキーワードが複数のファイルにあれば、先に書いたファイルのものを展開します。
 
+## zsh と Rex で使う
+
+zsh の入力行では、キーワードに続けて `⏎` や `Space` を押すだけで展開できます。必要なファイルはアプリに入っていて、`make install` のたびに更新されます。
+
+`~/.zshrc` の最後のほうに次の行を加え、新しいシェルを開きます。
+
+```zsh
+[[ -r /Applications/Railgun.app/Contents/Resources/railgun.zsh ]] && source /Applications/Railgun.app/Contents/Resources/railgun.zsh
+```
+
+ターミナルに [Rex](https://www.superlogical.com/rex) を使っているなら、`~/.config/rex/init.lua` にも次の行を加え、`rex config reload` を実行します。zsh が入力を待っているときだけ、`⌃M` と `⇧Space` を `⏎` や `Space` と区別できるようになります。先に zsh の設定を済ませ、開いているシェルでは `exec zsh` を実行してください。
+
+```lua
+pcall(dofile, "/Applications/Railgun.app/Contents/Resources/railgun.lua")
+```
+
+| キー | zsh の入力行での動作 |
+| --- | --- |
+| `⏎` | 展開して実行（`{cursor}` や `{?名前}` があるものは展開だけ） |
+| `Space` | 展開して空白を入力 |
+| `⌃⏎` / `⌃M` | 展開だけ。キーワードでなければそのまま実行（`⌃M` は Rex のみ） |
+| `⇧Space` | 展開せずに空白を入力（Rex のみ。ほかのターミナルでは `⌃X` に続けて `Space`） |
+| `⌃J` | 展開せずに実行 |
+
+- `gst` のようなキーワードは、行の先頭や `&&`、`|` の後など、コマンドを書く位置だけで展開します。
+- `| rg` や `>/dev/null`、`$(…)` のように、パイプ・リダイレクト・コマンド置換で始まるものは、引数の位置でも展開します。
+- 引用符やコメントの中では展開しません。`{date}` や `{clipboard}` のように、使うときまで内容が決まらないものも対象外です。
+- `rm` のように実在するコマンドと同じキーワードも展開します。元のコマンドを使うときは `⇧Space` で空白を入力します。
+- `{?名前}` は、初期値があればそれを入れ、なければ最初の 1 つの位置にカーソルを置きます。
+
+<details>
+<summary>ほかのシェルから使う</summary>
+
+Railgun は、キーワードの一覧を `~/Library/Application Support/Railgun/shell-keywords` に書き出します。1 件は次の 4 つの値で、それぞれの後に NUL が付きます。`snippetExpansion = false` にすると空になります。
+
+1. キーワード
+2. 展開してすぐ実行するなら `1`、続きを入力するものなら空
+3. カーソルの左側に入れる文字列
+4. カーソルの右側に入れる文字列
+
+</details>
+
 ## 権限
 
 | 権限 | 用途 |
@@ -112,17 +154,6 @@ open "https://translate.google.com/?text=$1&tl=${2:-ja}"
 | 他のアプリからのペースト | クリップボードの記録。確認が出たら、システム設定で「常に許可」にしてください |
 
 既定のアドホック署名では、ビルドし直すとアクセシビリティなどの権限を許可し直す必要があります。証明書があれば、名前を環境変数 `LOCAL_CODESIGN_IDENTITY` に設定しておくと、その証明書で署名するので避けられます。一度その証明書でインストールすれば、次からは環境変数のないシェルで実行しても同じ証明書を使います。1 回だけ変えるときは `make install CODESIGN_IDENTITY="Apple Development: ..."` とします。
-
-### zsh で Enter や Space だけで展開する
-
-Railgun は、キーワードの一覧を `~/Library/Application Support/Railgun/shell-keywords` に書き出します。`⏎` や `Space` を押したときに zsh のウィジェットでこれを読めば、`gst⏎` のように入力するだけで展開できます。1 件は次の 4 つの値で、それぞれの後に NUL が付きます。
-
-1. キーワード
-2. 展開してすぐ実行するなら `1`、続きを入力するもの（`{cursor}` や `{?名前}` があるもの）なら空
-3. カーソルの左側に入れる文字列
-4. カーソルの右側に入れる文字列
-
-`{date}` や `{clipboard}` のように使うときまで内容が決まらないものは、一覧に含みません。`snippetExpansion = false` にすると空になります。
 
 ## 設定
 
