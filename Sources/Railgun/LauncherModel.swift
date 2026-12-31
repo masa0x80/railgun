@@ -8,6 +8,7 @@ import SwiftUI
 final class LauncherModel {
     enum Screen {
         case root, clipboard, snippets, calendar, reminders, dictionary, scriptFolders
+        case tabs(TabSource)
         case scriptOutput(ScriptCommand)
         /// 絞り込むタグを選ぶ画面。戻ったときのために、スニペットの検索欄の内容を持つ
         case snippetTags(query: String)
@@ -77,7 +78,7 @@ final class LauncherModel {
 
     var isList: Bool {
         switch screen {
-        case .root, .clipboard, .snippets, .calendar, .reminders, .dictionary, .scriptFolders, .snippetTags, .confirmation: true
+        case .root, .clipboard, .snippets, .tabs, .calendar, .reminders, .dictionary, .scriptFolders, .snippetTags, .confirmation: true
         case .scriptOutput, .snippetForm, .snippetInput, .shortcutForm, .eventForm, .reminderForm: false
         }
     }
@@ -129,6 +130,18 @@ final class LauncherModel {
     @ObservationIgnored var skipReminder: (_ id: String) throws -> () throws -> Void = { _ in {} }
     @ObservationIgnored var searchDictionary: (String) -> [DictionaryWord] = { _ in [] }
     @ObservationIgnored var isInDictionary: (String) -> Bool = { _ in false }
+
+    /// タブを読み取れる、起動中のアプリ
+    @ObservationIgnored var tabApps: () -> [TabApp] = { [] }
+    @ObservationIgnored var loadTabs: (TabApp) async throws -> [OpenTab] = { _ in [] }
+    @ObservationIgnored var showTab: (OpenTab, TabApp) async throws -> Void = { _, _ in }
+    @ObservationIgnored var previewTab: (OpenTab, TabApp) async throws -> TabPreview = { _, _ in TabPreview() }
+    /// ウインドウの画像を撮る許可があるか
+    @ObservationIgnored var canCaptureWindows: () -> Bool = { true }
+    @ObservationIgnored var requestWindowCapture: () -> Void = {}
+    /// 最後に読み込んだタブと、読み込み中のアプリ。どちらもバンドル ID で表す
+    @ObservationIgnored var tabResults: [String: Result<[OpenTab], any Error>] = [:]
+    @ObservationIgnored var loadingTabApps: Set<String> = []
 
     /// フォルダーの選択画面を出す。キャンセルなら空を返す
     @ObservationIgnored var chooseFolders: () async -> [URL] = { [] }
@@ -252,6 +265,7 @@ final class LauncherModel {
         guard let screen, !isShowing(screen) else {
             isShowingActions = false
             focusedField = .query
+            if case .tabs(let source) = self.screen { reloadTabs(source) }
             // 開いてすぐの Enter で、前回の確認をうっかり承認しないようにする
             if case .confirmation = self.screen { pop() }
             // 予定は時間とともに変わるので、検索中でなければ今の予定を選び直す
@@ -268,6 +282,7 @@ final class LauncherModel {
         case (.clipboard, .clipboard), (.snippets, .snippets), (.calendar, .calendar),
              (.reminders, .reminders), (.dictionary, .dictionary),
              (.scriptFolders, .scriptFolders): true
+        case (.tabs(let requested), .tabs(let current)): requested == current
         default: false
         }
     }
@@ -302,6 +317,7 @@ final class LauncherModel {
         focusedField = .query
         query = ""
         selection = 0
+        if case .tabs(let source) = screen { reloadTabs(source) }
         refresh(keepingSelection: false)
     }
 
@@ -374,6 +390,7 @@ final class LauncherModel {
         case .clipboard: clipboardItems()
         case .snippets: snippetItems()
         case .snippetTags: snippetTagItems()
+        case .tabs(let source): tabItems(source)
         case .calendar: calendarItems()
         case .reminders: reminderItems()
         case .dictionary: dictionaryItems()
@@ -393,10 +410,16 @@ final class LauncherModel {
 
     var emptyMessage: String {
         if case .dictionary = screen, query.trimmingCharacters(in: .whitespaces).isEmpty { return "調べたい言葉を入力してください" }
+        if case .tabs(let source) = screen {
+            let apps = tabApps(source)
+            if apps.isEmpty { return source == .rex ? "Rex が起動していません" : "対応しているブラウザーが起動していません" }
+            if apps.contains(where: { loadingTabApps.contains($0.id) }) { return "タブを読み込んでいます…" }
+        }
         if !query.isEmpty { return "「\(query)」に一致するものはありません" }
         return switch screen {
         case .clipboard: config.clipboard.enabled ? "コピーした内容がここに並びます" : "履歴は config.toml で無効になっています"
         case .snippetTags: "タグの付いたスニペットはありません"
+        case .tabs: "開いているタブはありません"
         case .reminders: "リマインダーはありません"
         case .calendar: "7 日以内の予定はありません"
         default: "項目がありません"
@@ -568,6 +591,10 @@ final class LauncherModel {
                     keywords: "snippets search", presentation: .screen(.snippets)) { [self] in push(.snippets) },
             command("new-snippet", "スニペットを作成", "plus", .iconViolet,
                     keywords: "create new snippet", presentation: .window) { [self] in editSnippet(nil) },
+            command("browser-tabs", "ブラウザーのタブを検索", "square.on.square", .iconBlue,
+                    keywords: "browser tabs search", presentation: .screen(.tabs(.browser))) { [self] in push(.tabs(.browser)) },
+            command("rex-tabs", "Rex のタブを検索", "terminal", .iconViolet,
+                    keywords: "rex tabs search terminal ターミナル", presentation: .screen(.tabs(.rex))) { [self] in push(.tabs(.rex)) },
             command("calendar", "予定を表示", "calendar", .iconBlue,
                     keywords: "calendar schedule meeting カレンダー 会議", presentation: .screen(.calendar)) { [self] in push(.calendar) },
             command("new-event", "予定を作成", "calendar.badge.plus", .iconBlue,

@@ -72,6 +72,61 @@ import Testing
         #expect(model.selectedItem?.actions.map(\.title) == ["開く", "エイリアスとホットキーを設定"])
     }
 
+    @Test func searchesTabsAcrossApps() async throws {
+        let apps = ["Safari", "Vivaldi", "Edge", "Rex"].map {
+            TabApp(id: $0, name: $0, url: URL(fileURLWithPath: "/Applications/\($0).app"), source: $0 == "Rex" ? .rex : .browser)
+        }
+        model.tabApps = { apps }
+        model.loadTabs = { app in
+            switch app.id {
+            case "Safari": [OpenTab(id: "0", windowID: "1", title: "天気予報", url: "https://example.com/railgun")]
+            case "Vivaldi": [OpenTab(id: "7", windowID: "2", title: "Railgun の README", url: "https://github.com/")]
+            case "Edge": throw TabError.notPermitted
+            default: [OpenTab(id: "w", windowID: "s", title: "dotfiles", detail: "main")]
+            }
+        }
+        var shown: [String] = []
+        model.showTab = { tab, app in
+            shown.append(app.id + ":" + tab.id)
+            if app.id == "Rex" { throw TabError.noResponse }
+        }
+        model.present(.tabs(.browser))
+        #expect(model.items.isEmpty && model.emptyMessage == "タブを読み込んでいます…")
+        try await wait { model.loadingTabApps.isEmpty }
+        #expect(model.items.map(\.title) == ["天気予報", "Railgun の README", "Edge のタブを読み取れません"])
+        #expect(model.items.map(\.section) == ["Safari", "Vivaldi", "読み取れないアプリ"])
+        #expect(model.items[0].actions.map(\.title) == ["表示", "URL をコピー"])
+        model.canCaptureWindows = { false }
+        model.refresh()
+        #expect(model.items[0].actions.last?.title == "ウインドウの画像を許可")
+
+        // タイトルに一致したものを、URL だけに一致したものより先に出す
+        model.query = "railgun"
+        #expect(model.items.map(\.title) == ["Railgun の README", "天気予報"])
+        // アプリをまたいで、別々の項目に含まれる言葉でも絞り込める
+        model.query = "vivaldi github"
+        #expect(model.items.map(\.title) == ["Railgun の README"])
+        model.submit()
+        try await wait { shown == ["Vivaldi:7"] }
+        #expect(hideCount == 1 && messages.isEmpty)
+
+        // Rex のタブは別の画面に出し、開いたときに読み込む
+        #expect(model.tabResults["Rex"] == nil)
+        model.present(.tabs(.rex))
+        try await wait { model.loadingTabApps.isEmpty }
+        #expect(model.items.map(\.title) == ["dotfiles"])
+        model.query = "main"
+        model.submit()
+        try await wait { messages.last?.isError == true }
+
+        // 開き直すと読み込み直す
+        model.loadTabs = { _ in [] }
+        model.present()
+        try await wait { model.loadingTabApps.isEmpty }
+        model.query = ""
+        #expect(model.items.isEmpty && model.emptyMessage == "開いているタブはありません")
+    }
+
     @Test func escapeGoesBackStepByStep() {
         model.push(.clipboard)
         model.escape()
@@ -1213,6 +1268,42 @@ import Testing
             for: Snippet(name: "bearer token", text: "http {?method=GET|POST|PUT|DELETE|PATCH} '{?url}'"), purpose: .paste(deleting: 0))
         #expect(model.moveSnippetChoice(1))
         try await capture("snippet-choices")
+        model.tabApps = {
+            ["Safari", "Rex"].map {
+                TabApp(id: $0, name: $0, url: URL(fileURLWithPath: "/Applications/\($0).app"), source: $0 == "Rex" ? .rex : .browser)
+            }
+        }
+        model.loadTabs = { app in
+            if app.id == "Rex" { return [OpenTab(id: "w", windowID: "s", title: "railgun ‹ masa0x80", detail: "main · テストの実行")] }
+            return [
+                OpenTab(id: "0", windowID: "1", title: "Swift.org - Welcome to Swift.org", url: "https://www.swift.org/"),
+                OpenTab(id: "1", windowID: "1", title: "とても長いタイトルのページは、途中で切れて表示されます。そのときも右端のアプリの名前は残ります", url: "https://example.com/a/long/path"),
+            ]
+        }
+        model.previewTab = { tab, app in
+            if app.source == .browser {
+                if tab.id == "1" { return TabPreview(note: "ウインドウの画像を表示するには、⌘O から「ウインドウの画像を許可」を選んでください") }
+                let image = NSImage(size: NSSize(width: 976, height: 620), flipped: false) { rect in
+                    NSGradient(starting: .systemTeal, ending: .systemIndigo)?.draw(in: rect, angle: 30)
+                    return true
+                }
+                return TabPreview(image: image.cgImage(forProposedRect: nil, context: nil, hints: nil), note: "前に表示していたときの画像")
+            }
+            let row = "\u{1B}[0;1;34mrailgun\u{1B}[0m \u{1B}[32mmain\u{1B}[0m $ swift test 日本語 \u{1B}[7m反転\u{1B}[0m " + String(repeating: "0123456789", count: 6)
+            let screen = TerminalScreen(Array(repeating: row, count: 60).joined(separator: "\n"), lines: 80)
+            return TabPreview(panes: ["shell", "テストの実行"].map { .init(label: $0, screen: screen) })
+        }
+        model.present(.tabs(.browser))
+        try await wait { model.items.count == 2 }
+        try await Task.sleep(for: .milliseconds(300))
+        try await capture("tabs-browser")
+        model.moveSelection(1)
+        try await Task.sleep(for: .milliseconds(300))
+        try await capture("tabs-browser-not-allowed")
+        model.present(.tabs(.rex))
+        try await wait { model.items.count == 1 }
+        try await Task.sleep(for: .milliseconds(300))
+        try await capture("tabs-rex")
         model.present(.root)
         model.query = "翻訳"
         model.setArgumentValue("こんにちは", at: 0)

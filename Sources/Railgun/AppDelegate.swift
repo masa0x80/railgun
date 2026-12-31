@@ -58,6 +58,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         model.requestCalendarAccess = { [calendar] in await calendar.requestAccess() }
         model.searchDictionary = DictionaryService.search
         model.isInDictionary = DictionaryService.contains
+        model.tabApps = TabService.runningApps
+        model.loadTabs = TabService.load
+        model.previewTab = { try await TabService.preview($0, in: $1) }
+        model.canCaptureWindows = { TabSnapshots.isAllowed }
+        model.requestWindowCapture = { _ = CGRequestScreenCaptureAccess() }
+        model.showTab = { try await TabService.show($0, in: $1) }
         model.chooseFolders = { [weak self] in self?.chooseFolders() ?? [] }
         model.isWindowVisible = { [weak self] in self?.panel.isVisible ?? false }
         model.showWindow = { [weak self] in self?.showPanel() }
@@ -127,6 +133,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func apply(_ config: Config) {
+        Task { await TabSnapshots.shared.setLimit(config.tabs.maxImages) }
         monitor.excludedBundleIDs = Set(config.clipboard.excludedBundleIDs)
         config.clipboard.enabled ? monitor.start() : monitor.stop()
         expander.isEnabled = config.snippetExpansion

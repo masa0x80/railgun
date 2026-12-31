@@ -1,5 +1,6 @@
 import AppKit
 import Carbon.HIToolbox
+import JavaScriptCore
 import RailgunCore
 import Testing
 @testable import Railgun
@@ -403,5 +404,64 @@ import Testing
 
         #expect(try press(53))
         #expect(hidden)
+    }
+
+    /// ブラウザーの代わりを用意して、一覧の取り出しと、選んだタブの切り替えを確かめる。
+    @Test func browserScriptListsAndShowsTabs() throws {
+        let context = try #require(JSContext())
+        context.evaluateScript("""
+            const activated = []
+            function makeWindow(id, tabs) {
+                const list = tabs.map(tab => ({ ...tab }))
+                for (const key of ["id", "title", "name", "url"]) {
+                    Object.defineProperty(list, key, { value: () => tabs.map(tab => tab[key] ?? null) })
+                }
+                return { id, tabs: list, activeTabIndex: () => 1, currentTab: () => ({ index: () => 1 }), miniaturized: () => true, minimized: () => true }
+            }
+            const windows = [
+                makeWindow(10, [{ id: "a", title: "A", name: "A", url: "https://a/" }]),
+                { id: 11, get tabs() { throw new Error("タブなし") } },
+                makeWindow(12, [{ id: "b", title: "B", name: "B", url: "https://b/" }, { id: "c", title: "", name: "", url: "https://c/" }]),
+            ]
+            const Application = id => ({
+                windows: { id: () => windows.map(w => w.id), byId: id => windows.find(w => w.id === id) },
+                activate: () => activated.push(id),
+            })
+            \(TabService.browserScript)
+            """)
+        func run(_ arguments: String...) -> String? {
+            context.exception = nil
+            return context.objectForKeyedSubscript("run").call(withArguments: [arguments])?.toString()
+        }
+        for (app, ids) in [("com.vivaldi.Vivaldi", ["a", "b", "c"]), ("com.apple.Safari", ["0", "0", "1"])] {
+            let tabs = try JSONDecoder().decode([OpenTab].self, from: Data(#require(run(app, "list")).utf8))
+            #expect(tabs.map(\.id) == ids && tabs.map(\.windowID) == ["10", "12", "12"])
+            #expect(tabs.map(\.title) == ["A", "B", "https://c/"])
+            #expect(tabs.map(\.isActive) == [true, true, false])
+        }
+
+        #expect(context.evaluateScript("activated.length").toInt32() == 0)
+        _ = run("com.vivaldi.Vivaldi", "show", "12", "c", "")
+        #expect(context.evaluateScript("[windows[2].activeTabIndex, windows[2].index, windows[2].minimized, activated].join()").toString()
+            == "2,1,false,com.vivaldi.Vivaldi")
+        // Safari で並び順が変わっていても、URL で探し直す
+        _ = run("com.apple.Safari", "show", "12", "0", "https://c/")
+        #expect(context.evaluateScript("windows[2].currentTab === windows[2].tabs[1]").toBool())
+        _ = run("com.apple.Safari", "show", "12", "0", "https://closed/")
+        #expect(context.exception != nil)
+    }
+
+    @Test func stopsWaitingForUnresponsiveCommand() async throws {
+        #expect(try await TabService.run(URL(fileURLWithPath: "/bin/echo"), ["a"]) == Data("a\n".utf8))
+        await #expect(throws: TabError.self) {
+            _ = try await TabService.run(URL(fileURLWithPath: "/bin/sleep"), ["5"], timeout: 0.2)
+        }
+        // 不要になったら、終わるのを待たずに止める
+        let start = Date()
+        let task = Task { try await TabService.run(URL(fileURLWithPath: "/bin/sleep"), ["5"]) }
+        try await Task.sleep(for: .milliseconds(200))
+        task.cancel()
+        await #expect(throws: (any Error).self) { _ = try await task.value }
+        #expect(Date().timeIntervalSince(start) < 2)
     }
 }

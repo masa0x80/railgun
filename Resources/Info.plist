@@ -33,6 +33,6 @@
 	<key>NSRemindersFullAccessUsageDescription</key>
 	<string>リマインダーの表示・登録・編集・削除に使います。</string>
 	<key>NSAppleEventsUsageDescription</key>
-	<string>スクリプトコマンドが他のアプリを操作するために使います。</string>
+	<string>ブラウザーと Rex のタブの検索・表示と、スクリプトからの他のアプリの操作に使います。</string>
 </dict>
 </plist>

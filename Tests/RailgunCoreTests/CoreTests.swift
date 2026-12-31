@@ -445,7 +445,8 @@ private func temporaryDirectory() throws -> URL {
 
     @Test func partialConfigUsesDefaults() throws {
         let config = try TOMLFile.decode(Config.self, from: "[clipboard]\nmaxItems = 10")
-        #expect(config.clipboard.maxItems == 10)
+        #expect(config.clipboard.maxItems == 10 && config.tabs.maxImages == 16)
+        #expect(try TOMLFile.decode(Config.self, from: "[tabs]\nmaxImages = 4").tabs.maxImages == 4)
         #expect(config.clipboard.enabled && config.hotkeys.launcher == "option+space")
     }
 
@@ -621,7 +622,7 @@ private func temporaryDirectory() throws -> URL {
         let text = try TOMLFile.text(for: config)
         #expect(try TOMLFile.decode(Config.self, from: text) == config)
         #expect(text.hasPrefix("scriptDirectories = [\"~/.config/railgun/scripts\"]\nsnippetExpansion = true\n\n[clipboard]\n"))
-        #expect(text.hasSuffix("[shortcuts]\n\"app:/a \\\"b\\\".app\" = { alias = \"a\\\\\", hotkey = \"cmd+a\" }\nx = { alias = \"x\" }\n"))
+        #expect(text.hasSuffix("[shortcuts]\n\"app:/a \\\"b\\\".app\" = { alias = \"a\\\\\", hotkey = \"cmd+a\" }\nx = { alias = \"x\" }\n\n[tabs]\nmaxImages = 16\n"))
     }
 
     private func update(_ text: String, _ change: (inout Config) -> Void) throws -> String {
@@ -700,5 +701,41 @@ private func temporaryDirectory() throws -> URL {
             == "# メモ\n\n[shortcuts]\na = { alias = \"a\" }\n")
         #expect(try update("[clipboard]\nmaxDays = 3\n") { config in config.scriptDirectories = [] }
             == "scriptDirectories = []\n\n[clipboard]\nmaxDays = 3\n")
+    }
+}
+
+@Suite struct OpenTabTests {
+    @Test func readsRexTabs() throws {
+        #expect(try OpenTab.rexSessionIDs(Data(#"{"sessions":[{"session_id":"session:1","label":"main"}]}"#.utf8)) == ["session:1"])
+        let json = """
+            {"session_id": "session:1", "label": "main", "windows": [
+                {"window_id": "window:1", "label": "\u{F03A4}  railgun ‹ masa0x80", "layers": [
+                    {"blocks": [{"block_id": "1", "label": "shell"}, {"block_id": "2", "label": "テストの実行"}]}, {"blocks": [{"block_id": "3", "label": "テストの実行"}]}]},
+                {"window_id": "window:2", "layers": [{"blocks": [{"block_id": "4", "label": "vim"}]}]}]}
+            """
+        #expect(try OpenTab.rexTabs(Data(json.utf8)) == [
+            OpenTab(id: "window:1", windowID: "session:1", title: "railgun ‹ masa0x80", detail: "main · テストの実行",
+                    panes: [.init(id: "1", label: "shell"), .init(id: "2", label: "テストの実行"), .init(id: "3", label: "テストの実行")]),
+            OpenTab(id: "window:2", windowID: "session:1", title: "vim", detail: "main", panes: [.init(id: "4", label: "vim")]),
+        ])
+    }
+
+    @Test func readsColoredScreen() {
+        let screen = TerminalScreen(
+            "古い行\r\n\u{1B}[0m\u{1B}[1m\u{1B}[38;5;2mA\u{1B}[0m \u{1B}[38;2;1;2;3;48:2::4:5:6mB\r\n\u{1B}[0;7mC\u{1B}[27m\u{F03A4}漢\u{1B}]8;;https://a\u{1B}\\D\r\n\u{1B}[0m  \r\n",
+            palette: "\u{1B}]4;2;rgb:4d/f0/8a\u{1B}\\\u{1B}]4;16;rgb:27/2a/38\u{1B}\\", lines: 2)
+        #expect(screen.background == 0x272A38 && screen.foreground == 0xFFFFFF && screen.columns == 5)
+        #expect(screen.lines == [
+            [.init(text: "A", foreground: 0x4DF08A, isBold: true), .init(text: " "), .init(text: "B", foreground: 0x010203, background: 0x040506)],
+            [.init(text: "C", foreground: 0x272A38, background: 0xFFFFFF), .init(text: " 漢D")],
+        ])
+        #expect(TerminalScreen("\r\n", lines: 3).lines.isEmpty)
+    }
+
+    @Test func shortensURL() {
+        func subtitle(_ url: String) -> String { OpenTab(id: "", windowID: "", title: "", url: url).subtitle }
+        #expect(subtitle("https://www.example.com/") == "example.com")
+        #expect(subtitle("https://ja.wikipedia.org/wiki/%E7%8C%AB") == "ja.wikipedia.org/wiki/猫")
+        #expect(subtitle("chrome://settings") == "chrome://settings")
     }
 }

@@ -107,6 +107,8 @@ private struct SearchField: View {
         case .clipboard: "クリップボードの履歴を検索…"
         case .snippets: "スニペットを検索…"
         case .snippetTags: "タグを検索…"
+        case .tabs(.browser): "ブラウザーのタブを検索…"
+        case .tabs(.rex): "Rex のタブを検索…"
         case .calendar: "予定を検索…"
         case .reminders: "リマインダーを検索…"
         case .dictionary: "調べたい言葉を入力…"
@@ -214,7 +216,7 @@ private struct ItemListView: View {
 
     private var showsDetail: Bool {
         switch model.screen {
-        case .clipboard, .snippets, .calendar, .reminders, .dictionary: model.selectedItem?.detail != nil
+        case .clipboard, .snippets, .tabs, .calendar, .reminders, .dictionary: model.selectedItem?.detail != nil
         default: false
         }
     }
@@ -232,6 +234,8 @@ private struct ItemListView: View {
                     Group {
                         if let word = detail.word {
                             DictionaryView(word: word)
+                        } else if let target = detail.tab {
+                            TabPreviewView(model: model, tab: target.tab, app: target.app)
                         } else {
                             DetailView(title: item.title, detail: detail)
                         }
@@ -426,6 +430,97 @@ private struct DetailView: View {
             .font(detail.isMonospaced ? .system(size: 12, design: .monospaced) : .callout)
             .textSelection(.enabled)
             .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// ターミナルの画面を、実際の配色で縮小して表示する。
+private struct TerminalScreenView: View {
+    let screen: TerminalScreen
+    /// この高さに入る分だけ、最後の行から表示する
+    let height: CGFloat
+    private static let width: CGFloat = 472
+
+    var body: some View {
+        // 横幅に合わせて縮める。小さすぎて読めなくなるときは、右側を切る
+        let size = min(10, max(6, Self.width / (CGFloat(max(1, screen.columns)) * 0.61)))
+        Text(text(lines: max(4, Int(height / (size * 1.22)))))
+            .font(.system(size: size, design: .monospaced))
+            .foregroundStyle(Color(screen.foreground))
+            .fixedSize()
+            .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+            .padding(8)
+            .background(Color(screen.background))
+            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+    }
+
+    private func text(lines: Int) -> AttributedString {
+        var result = AttributedString()
+        for (index, line) in screen.lines.suffix(lines).enumerated() {
+            if index > 0 { result += AttributedString("\n") }
+            for run in line {
+                var part = AttributedString(run.text)
+                let foreground = Color(run.foreground ?? screen.foreground)
+                part.foregroundColor = run.isDim ? foreground.opacity(0.6) : foreground
+                if let background = run.background { part.backgroundColor = Color(background) }
+                if run.isBold { part.inlinePresentationIntent = .stronglyEmphasized }
+                if run.isItalic { part.inlinePresentationIntent = [part.inlinePresentationIntent ?? [], .emphasized] }
+                result += part
+            }
+        }
+        return result
+    }
+}
+
+private extension Color {
+    init(_ rgb: UInt32) {
+        self.init(red: Double(rgb >> 16 & 0xFF) / 255, green: Double(rgb >> 8 & 0xFF) / 255, blue: Double(rgb & 0xFF) / 255)
+    }
+}
+
+/// 選んでいるタブの中身。ターミナルは画面の最後の部分、ブラウザーはウインドウの画像を表示する。
+private struct TabPreviewView: View {
+    let model: LauncherModel
+    let tab: OpenTab
+    let app: TabApp
+    @State private var preview: TabPreview?
+    @State private var problem: String?
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 10) {
+                Text(tab.title).font(.title3.weight(.semibold))
+                if !tab.subtitle.isEmpty {
+                    Text(tab.subtitle).font(.callout).foregroundStyle(.secondary).lineLimit(2).textSelection(.enabled)
+                }
+                Divider()
+                if let preview {
+                    if let note = preview.note { Text(note).font(.callout).foregroundStyle(.secondary) }
+                    if let image = preview.image {
+                        Image(decorative: image, scale: 2).resizable().scaledToFit()
+                            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    }
+                    ForEach(Array(preview.panes.enumerated()), id: \.offset) { _, pane in
+                        if !pane.label.isEmpty { Text(pane.label).font(.caption.weight(.semibold)).foregroundStyle(.secondary) }
+                        TerminalScreenView(screen: pane.screen, height: 396 / CGFloat(preview.panes.count) - (preview.panes.count > 1 ? 52 : 26))
+                    }
+                } else {
+                    Text(problem ?? "読み込んでいます…").font(.callout).foregroundStyle(.secondary)
+                }
+            }
+            .padding(16)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        // ランチャーを開き直したときも読み込み直す
+        .task(id: model.focusToken) {
+            do {
+                // 続けて選択を動かしている間は読み込まない
+                try await Task.sleep(for: .milliseconds(120))
+                let loaded = try await model.previewTab(tab, app)
+                if !Task.isCancelled { (preview, problem) = (loaded, nil) }
+            } catch {
+                if !Task.isCancelled { (preview, problem) = (nil, error.localizedDescription) }
+            }
+        }
     }
 }
 

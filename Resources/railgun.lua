@@ -27,3 +27,22 @@ for key, sequence in pairs({ ["ctrl+m"] = "\27[109;5u", ["shift+space"] = "\27[3
 		return err == nil
 	end)
 end
+
+-- Railgun の「Rex のタブを検索」で選んだタブを表示する
+-- 表示の切り替えはアプリ自身のアクションでしかできないので、Railgun が書いた行き先を読んでアプリに任せる
+rex.action({
+	name = "railgun_show_tab",
+	title = "Show Tab Selected in Railgun",
+	run = function(_, _)
+		local file = io.open(os.getenv("HOME") .. "/Library/Application Support/Railgun/rex-tab", "r")
+		local line = file and file:read("*l") or ""
+		if file ~= nil then
+			file:close()
+		end
+		local session_id, window_id = line:match("^(session:[%x-]+) (window:[%x-]+)$")
+		if session_id == nil then
+			error("Railgun でタブが選ばれていません", 0)
+		end
+		rex.client.queue("session.select", { session_id = session_id, window_id = window_id })
+	end,
+})

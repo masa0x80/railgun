@@ -50,6 +50,8 @@ struct ItemDetail {
     var files: [URL] = []
     var isMonospaced = false
     var word: DictionaryWord?
+    /// 中身を読み込んでプレビューするタブ
+    var tab: (tab: OpenTab, app: TabApp)?
     var metadata: [(label: String, value: String)] = []
 }
 

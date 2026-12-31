@@ -30,6 +30,8 @@ public struct AppPaths: Sendable {
     public var windowFile: URL { data.appendingPathComponent("window.json") }
     /// zsh で、キーワードに続けて Enter を押したときに使う一覧
     public var shellKeywordsFile: URL { data.appendingPathComponent("shell-keywords") }
+    /// Rex に表示させるタブ。railgun.lua が読む
+    public var rexTabFile: URL { data.appendingPathComponent("rex-tab") }
     public var clipboard: URL { data.appendingPathComponent("clipboard", isDirectory: true) }
 }
 
@@ -164,6 +166,18 @@ public struct Config: Equatable, Sendable, Codable {
         }
     }
 
+    public struct Tabs: Equatable, Sendable, Codable {
+        /// ブラウザーのタブの画像を、メモリに残しておく枚数
+        public var maxImages = 16
+
+        public init() {}
+
+        public init(from decoder: any Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            maxImages = max(0, try c.decodeIfPresent(Int.self, forKey: .maxImages) ?? maxImages)
+        }
+    }
+
     public var hotkeys = Hotkeys()
     /// 項目の ID（例: command:clipboard、app:/Applications/Safari.app）ごとの設定
     public var shortcuts: [String: Shortcut] = [:]
@@ -171,6 +185,7 @@ public struct Config: Equatable, Sendable, Codable {
     /// スニペットを読み込むファイル。先に書いたものを優先する。nil なら snippets.toml だけを使う
     public var snippetFiles: [String]?
     public var clipboard = Clipboard()
+    public var tabs = Tabs()
     /// キーワードに続けて ⌃⏎ などを押したときに展開するか
     public var snippetExpansion = true
 
@@ -183,6 +198,7 @@ public struct Config: Equatable, Sendable, Codable {
         scriptDirectories = try c.decodeIfPresent([String].self, forKey: .scriptDirectories) ?? scriptDirectories
         snippetFiles = try c.decodeIfPresent([String].self, forKey: .snippetFiles)
         clipboard = try c.decodeIfPresent(Clipboard.self, forKey: .clipboard) ?? clipboard
+        tabs = try c.decodeIfPresent(Tabs.self, forKey: .tabs) ?? tabs
         snippetExpansion = try c.decodeIfPresent(Bool.self, forKey: .snippetExpansion) ?? snippetExpansion
     }
 
