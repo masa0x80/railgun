@@ -133,10 +133,10 @@ import Testing
         model.query = "args"
         try await Task.sleep(for: .milliseconds(300))
 
-        func press(_ keyCode: UInt16) throws {
+        func press(_ keyCode: UInt16, _ characters: String = "", _ flags: NSEvent.ModifierFlags = []) throws {
             #expect(panel.handle(try #require(NSEvent.keyEvent(
-                with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil,
-                characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: keyCode))))
+                with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: panel.windowNumber, context: nil,
+                characters: characters, charactersIgnoringModifiers: characters, isARepeat: false, keyCode: keyCode))))
         }
         func wait(until condition: () -> Bool) async throws {
             for _ in 0..<100 where !condition() { try await Task.sleep(for: .milliseconds(50)) }
@@ -158,6 +158,16 @@ import Testing
         try press(48)
         try await wait { editor()?.string == "args" }
         #expect(editor()?.string == "args")
+
+        // 予定などのフォームでも、⌃I で次の欄へ移る
+        model.push(.snippetForm(.init(snippet: Snippet(name: "名前", text: "本文", keyword: ";k"), isNew: false)))
+        try await wait { editor()?.string == "名前" }
+        try press(34, "i", .control)
+        try await wait { editor()?.string == ";k" }
+        #expect(editor()?.string == ";k")
+        try press(31, "o", .control)
+        try await wait { editor()?.string == "名前" }
+        #expect(editor()?.string == "名前")
     }
 
     @Test func panelHandlesKeys() throws {
@@ -179,7 +189,7 @@ import Testing
         #expect(model.selection == 1)
         #expect(try press(35, "p", .control))
         #expect(model.selection == 0)
-        #expect(try press(40, "k", .command))
+        #expect(try press(31, "o", .command))
         #expect(model.isShowingActions)
         #expect(try press(53))
         #expect(!model.isShowingActions && !hidden)
@@ -188,6 +198,14 @@ import Testing
         guard case .clipboard = model.screen else { Issue.record("クリップボード画面でない"); return }
         #expect(try press(51))
         #expect(model.stack.count == 1)
+
+        // 一覧の ⌃I は、Tab と同じように続きの画面を開く
+        model.present(.root)
+        model.selection = 0
+        #expect(try press(34, "i", .control))
+        #expect(model.stack.count == 2)
+        model.pop()
+
         #expect(try press(53))
         #expect(hidden)
     }

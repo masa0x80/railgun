@@ -107,6 +107,11 @@ final class LauncherPanel: NSPanel {
         let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
         let key = event.charactersIgnoringModifiers?.lowercased().first
 
+        if let tab = Self.tabEvent(from: event, key: key, flags: flags) {
+            // 自分で処理しない画面では、本物の Tab と同じように入力欄へ渡す
+            if !handle(tab) { sendEvent(tab) }
+            return true
+        }
         if event.keyCode == 53 {
             model.escape()
             return true
@@ -130,6 +135,21 @@ final class LauncherPanel: NSPanel {
         return true
     }
 
+    /// ⌃I を Tab に、⌃O と ⌃⇧I を ⇧Tab に置き換える。それ以外のキーなら nil。
+    private static func tabEvent(from event: NSEvent, key: Character?, flags: NSEvent.ModifierFlags) -> NSEvent? {
+        let isBackward: Bool
+        switch (key, flags) {
+        case ("i", .control): isBackward = false
+        case ("o", .control), ("i", [.control, .shift]): isBackward = true
+        default: return nil
+        }
+        let characters = isBackward ? "\u{19}" : "\t"
+        return NSEvent.keyEvent(
+            with: .keyDown, location: event.locationInWindow, modifierFlags: isBackward ? .shift : [],
+            timestamp: event.timestamp, windowNumber: event.windowNumber, context: nil,
+            characters: characters, charactersIgnoringModifiers: characters, isARepeat: event.isARepeat, keyCode: 48)
+    }
+
     /// 空の引数の欄で Delete を押したら検索欄に戻る。
     private var isInEmptyArgument: Bool {
         if case .argument(let index) = model.focusedField { model.argumentValue(at: index).isEmpty } else { false }
@@ -141,7 +161,7 @@ final class LauncherPanel: NSPanel {
                 model.performAction(at: 1)
                 return true
             }
-            if key == "k" {
+            if key == "o" {
                 model.toggleActions()
                 return true
             }

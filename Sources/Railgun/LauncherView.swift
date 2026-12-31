@@ -474,7 +474,7 @@ private struct Footer: View {
                 Divider().frame(height: 14)
                 Button(action: model.toggleActions) {
                     Text("操作")
-                    KeyCap(text: "⌘K")
+                    KeyCap(text: "⌘O")
                 }
             }
         }
