@@ -84,6 +84,43 @@ import Testing
         #expect(expanded == (isASCII ? ["sig"] : []))
     }
 
+    @Test func watchesFilesThroughLinksAndReplacement() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("railgun-watch-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let (config, dotfiles) = (root.appendingPathComponent("config"), root.appendingPathComponent("dotfiles"))
+        for folder in [config, dotfiles] { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
+        let (link, plain) = (config.appendingPathComponent("a.toml"), config.appendingPathComponent("b.toml"))
+        let targets = ["1", "2"].map { dotfiles.appendingPathComponent($0 + ".toml") }
+        for target in targets { try "x".write(to: target, atomically: true, encoding: .utf8) }
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: targets[0])
+        try await Task.sleep(for: .milliseconds(500))
+
+        var count = 0
+        let watcher = FileWatcher { count += 1 }
+        watcher.watch([link, plain])
+        func expectChange(_ comment: Comment, _ change: () throws -> Void) async throws {
+            try await Task.sleep(for: .milliseconds(500))
+            count = 0
+            try change()
+            for _ in 0..<60 where count == 0 { try await Task.sleep(for: .milliseconds(50)) }
+            #expect(count > 0, comment)
+        }
+        try await expectChange("リンク先を置き換えて保存") { try "y".write(to: targets[0], atomically: true, encoding: .utf8) }
+        try await expectChange("リンク先に上書き") { try "z".write(to: targets[0], atomically: false, encoding: .utf8) }
+        try await expectChange("新しく作成") { try "x".write(to: plain, atomically: true, encoding: .utf8) }
+        try await expectChange("リンクの張り替え") {
+            try FileManager.default.removeItem(at: link)
+            try FileManager.default.createSymbolicLink(at: link, withDestinationURL: targets[1])
+        }
+        try await expectChange("削除") { try FileManager.default.removeItem(at: plain) }
+        // 同じフォルダーにある、関係のないファイルでは知らせない
+        try await Task.sleep(for: .milliseconds(500))
+        count = 0
+        try "x".write(to: config.appendingPathComponent("other"), atomically: true, encoding: .utf8)
+        try await Task.sleep(for: .milliseconds(800))
+        #expect(count == 0)
+    }
+
     nonisolated struct Key: Sendable {
         var text = ""
         var keyCode: CGKeyCode = 0

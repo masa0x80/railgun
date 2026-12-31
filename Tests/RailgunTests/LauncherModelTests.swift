@@ -384,6 +384,49 @@ import Testing
         #expect(messages.isEmpty && model.snippetSources.map(\.file.lastPathComponent) == ["snippets.toml"])
     }
 
+    @Test func reloadsOnlyWhenContentsChange() throws {
+        let files = ["snippets.toml", "work.toml"].map { model.paths.config.appendingPathComponent($0) }
+        try "a = '1'\n".write(to: files[0], atomically: true, encoding: .utf8)
+        try "b = '2'\n".write(to: files[1], atomically: true, encoding: .utf8)
+        var loadCount = 0
+        model.configDidChange = { _ in loadCount += 1 }
+        model.reloadIfChanged()
+        #expect(loadCount == 1 && model.snippets.map(\.name) == ["a"])
+        model.reloadIfChanged()
+        #expect(loadCount == 1)
+        // 自分で保存したときは読み直さない
+        model.saveSnippet(.init(snippet: Snippet(name: "c", text: "3"), isNew: true))
+        model.reloadIfChanged()
+        #expect(loadCount == 1 && model.snippets.count == 2)
+
+        // 設定が変わると、増えたファイルも監視の対象になる
+        let config = try String(contentsOf: model.paths.configFile, encoding: .utf8)
+            .replacing("snippets.toml\",", with: "snippets.toml\", \"work.toml\",")
+        try config.write(to: model.paths.configFile, atomically: true, encoding: .utf8)
+        model.reloadIfChanged()
+        try #require(loadCount == 2 && model.snippets.map(\.name) == ["a", "c", "b"] && model.watchedFiles.count == 3)
+
+        // 編集中に外で書き換えられても、別のファイルに保存しない
+        model.present(.snippets)
+        model.editSnippet(model.snippets[2])
+        guard case .snippetForm(var draft) = model.screen else { Issue.record("編集画面でない"); return }
+        try "b = 'changed'\n".write(to: files[1], atomically: true, encoding: .utf8)
+        model.reloadIfChanged()
+        guard case .snippetForm = model.screen else { Issue.record("編集画面が閉じた"); return }
+        draft.snippet.name = "b2"
+        model.saveSnippet(draft)
+        #expect(try String(contentsOf: files[0], encoding: .utf8).contains("b2") == false)
+        #expect(try String(contentsOf: files[1], encoding: .utf8) == "b = 'changed'\nb2 = \"2\"\n")
+
+        // 書きかけで壊れている間は前の内容を使い、直れば読み直す
+        try "[broken".write(to: files[1], atomically: true, encoding: .utf8)
+        model.reloadIfChanged()
+        #expect(messages.popLast()?.isError == true && model.snippets.count == 4)
+        try "d = '1'\n".write(to: files[1], atomically: true, encoding: .utf8)
+        model.reloadIfChanged()
+        #expect(messages.isEmpty && model.snippets.map(\.name) == ["a", "c", "d"])
+    }
+
     @Test func neverOverwritesBrokenSnippetsFile() throws {
         try "[broken".write(to: model.paths.snippetsFile, atomically: true, encoding: .utf8)
         #expect(!model.reloadFiles())

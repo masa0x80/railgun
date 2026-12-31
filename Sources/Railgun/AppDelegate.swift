@@ -12,6 +12,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let expander = SnippetExpander()
     private lazy var monitor = ClipboardMonitor(history: model.clipboard)
     private lazy var panel = LauncherPanel(model: model)
+    private lazy var watcher = FileWatcher { [weak self] in self?.model.reloadIfChanged() }
     private var statusItem: NSStatusItem?
     private let loginItem = NSMenuItem(title: "ログイン時に起動", action: #selector(toggleLoginItem), keyEquivalent: "")
 
@@ -125,7 +126,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         monitor.excludedBundleIDs = Set(config.clipboard.excludedBundleIDs)
         config.clipboard.enabled ? monitor.start() : monitor.stop()
         expander.isEnabled = config.snippetExpansion
-        registerHotkeys(config)
+        watcher.watch(model.watchedFiles)
+        // ホットキーの設定中なら、終わったときに登録し直す
+        if !model.isRecordingHotkey { registerHotkeys(config) }
     }
 
     private func registerHotkeys(_ config: Config) {

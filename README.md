@@ -115,7 +115,7 @@ open "https://translate.google.com/?text=$1&tl=${2:-ja}"
 
 ## 設定
 
-`~/.config/railgun/config.toml`（初回起動時に作成）。編集後は「設定とスクリプトを再読み込み」を実行します。
+`~/.config/railgun/config.toml`（初回起動時に作成）。保存すると自動で読み直します（スニペットのファイルも同じです）。スクリプトは Railgun を開くたびに読み直します。
 
 ```toml
 scriptDirectories = ["~/.config/railgun/scripts", "~/dotfiles/scripts"]

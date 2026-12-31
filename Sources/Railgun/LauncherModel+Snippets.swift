@@ -332,6 +332,7 @@ extension LauncherModel {
         guard let index = snippetSources.firstIndex(where: { $0.file == file }) else { return false }
         do {
             snippetSources[index].snippets = try SnippetFile.update(file, current: snippetSources[index].snippets, change)
+            loadedContents[file] = try? Data(contentsOf: file)
         } catch {
             notify("\(file.lastPathComponent) を更新できません: \(Self.describe(error))", true)
             return false

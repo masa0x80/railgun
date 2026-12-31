@@ -94,6 +94,8 @@ final class LauncherModel {
         }
     }
     var snippets: [Snippet] { snippetSources.flatMap(\.snippets) }
+    /// 最後に読み込んだときの、設定とスニペットのファイルの中身
+    @ObservationIgnored var loadedContents: [URL: Data] = [:]
     /// 読み込めなかったスクリプトと、その理由
     @ObservationIgnored private var scriptProblems: [String] = []
     @ObservationIgnored private var usage: Usage
@@ -175,9 +177,25 @@ final class LauncherModel {
         clipboard.maxItems = config.clipboard.maxItems
         clipboard.maxAge = TimeInterval(config.clipboard.maxDays) * 86400
         clipboard.prune()
+        loadedContents = currentContents()
         configDidChange(config)
         refresh()
         return succeeded
+    }
+
+    /// 変更されたら読み直すファイル
+    var watchedFiles: [URL] { [paths.configFile] + snippetSources.map(\.file) }
+
+    func currentContents() -> [URL: Data] {
+        watchedFiles.reduce(into: [:]) { $0[$1] = try? Data(contentsOf: $1) }
+    }
+
+    /// ファイルが保存されたときに呼ぶ。自分で書き込んだときなど、中身が同じなら何もしない。
+    func reloadIfChanged() {
+        guard currentContents() != loadedContents else { return }
+        let directories = config.scriptDirectories
+        reloadFiles()
+        if config.scriptDirectories != directories { Task { await rescan() } }
     }
 
     static func describe(_ error: any Error) -> String {
