@@ -329,6 +329,47 @@ import Testing
         #expect(editor()?.string == "名前")
     }
 
+    /// ⌃⌘D は、一覧を表示している間だけ受け取る。別の HotkeyCenter のキーとは混ざらない。
+    @Test func lookUpKeyIsRegisteredOnlyForLists() async throws {
+        _ = NSApplication.shared
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("railgun-lookup-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let model = LauncherModel(paths: AppPaths(config: root.appendingPathComponent("c"), data: root.appendingPathComponent("d")))
+        model.reloadFiles()
+        let (other, center) = (HotkeyCenter(signature: 1), HotkeyCenter(signature: 2))
+        var otherCount = 0
+        #expect(other.register(try #require(Hotkey("ctrl+opt+shift+cmd+f11")), handler: { otherCount += 1 }))
+        defer { other.unregisterAll() }
+        let panel = LauncherPanel(model: model)
+        panel.lookUpKey = center
+        defer { panel.orderOut(nil) }
+        func wait(until condition: () -> Bool) async throws {
+            for _ in 0..<100 where !condition() { try await Task.sleep(for: .milliseconds(20)) }
+        }
+        func send(signature: OSType) -> OSStatus {
+            var event: EventRef?
+            CreateEvent(nil, OSType(kEventClassKeyboard), UInt32(kEventHotKeyPressed), 0, 0, &event)
+            var id = EventHotKeyID(signature: signature, id: 1)
+            SetEventParameter(
+                event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID), MemoryLayout<EventHotKeyID>.size, &id)
+            return SendEventToEventTarget(event, GetApplicationEventTarget())
+        }
+
+        #expect(center.isEmpty)
+        panel.show()
+        #expect(!center.isEmpty)
+        #expect(send(signature: 2) == noErr && model.previewScroll.halfPages == 1 && otherCount == 0)
+        #expect(send(signature: 1) == noErr && model.previewScroll.halfPages == 1 && otherCount == 1)
+        model.push(.snippetForm(.init(snippet: Snippet(name: "", text: ""), isNew: true)))
+        try await wait { center.isEmpty }
+        #expect(center.isEmpty)
+        model.pop()
+        try await wait { !center.isEmpty }
+        #expect(!center.isEmpty)
+        panel.orderOut(nil)
+        #expect(center.isEmpty)
+    }
+
     @Test func panelHandlesKeys() throws {
         _ = NSApplication.shared
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("railgun-keys-\(UUID().uuidString)")
@@ -348,6 +389,17 @@ import Testing
         #expect(model.selection == 1)
         #expect(try press(35, "p", .control))
         #expect(model.selection == 0)
+        // 半ページの移動は、端で止まる
+        #expect(try press(2, "d", .control))
+        #expect(model.selection == min(4, model.items.count - 1))
+        for _ in 0..<model.items.count { #expect(try press(2, "d", .control)) }
+        #expect(model.selection == model.items.count - 1)
+        for _ in 0..<model.items.count { #expect(try press(32, "u", .control)) }
+        #expect(model.selection == 0)
+        #expect(try press(38, "j", [.command, .control]) && model.previewScroll.steps == 1)
+        #expect(try press(40, "k", [.command, .control]) && model.previewScroll.steps == 0)
+        #expect(try press(2, "d", [.command, .control]) && model.previewScroll.halfPages == 1)
+        #expect(try press(32, "u", [.command, .control]) && model.previewScroll.halfPages == 0 && model.selection == 0)
         #expect(try !press(40, "k", .command) && !model.isShowingActions)
         #expect(try press(31, "o", .command))
         #expect(model.isShowingActions)

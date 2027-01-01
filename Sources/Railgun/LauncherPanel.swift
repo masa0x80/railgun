@@ -10,6 +10,10 @@ final class LauncherPanel: NSPanel {
     /// 指定すると、開いている間だけ英字の入力に切り替える
     var inputSource: InputSourceSwitcher?
 
+    /// ⌃⌘D は macOS の「調べる」と重なり、keyDown では届かない。
+    /// 指定すると、一覧を表示している間だけホットキーとして受け取る
+    var lookUpKey: HotkeyCenter?
+
     private let model: LauncherModel
     private var keyMonitor: Any?
 
@@ -39,6 +43,7 @@ final class LauncherPanel: NSPanel {
             guard let self, event.window === self else { return event }
             return self.handle(event) ? nil : event
         }
+        observeScreen()
     }
 
     override var canBecomeKey: Bool { true }
@@ -49,6 +54,7 @@ final class LauncherPanel: NSPanel {
         if isOpening { place() }
         makeKeyAndOrderFront(nil)
         if isOpening { inputSource?.useASCII() }
+        updateLookUpKey()
         // 前回の入力を選択しておき、そのまま打てば置き換わるようにする
         if model.isList, let editor = firstResponder as? NSTextView, editor.isFieldEditor {
             editor.selectAll(nil)
@@ -88,6 +94,7 @@ final class LauncherPanel: NSPanel {
         }
         inputSource?.restore()
         super.orderOut(sender)
+        updateLookUpKey()
     }
 
     override func resignKey() {
@@ -96,6 +103,26 @@ final class LauncherPanel: NSPanel {
     }
 
     // MARK: - キー操作
+
+    private func observeScreen() {
+        withObservationTracking {
+            _ = model.isList
+        } onChange: { [weak self] in
+            // 変わる直前に呼ばれるので、変わった後に確かめる
+            Task { @MainActor in
+                self?.updateLookUpKey()
+                self?.observeScreen()
+            }
+        }
+    }
+
+    /// フォームなどでは「調べる」を使えるように、一覧のときだけ登録する。
+    private func updateLookUpKey() {
+        guard let lookUpKey, lookUpKey.isEmpty == (isVisible && model.isList) else { return }
+        lookUpKey.unregisterAll()
+        guard isVisible, model.isList, let hotkey = Hotkey("ctrl+cmd+d") else { return }
+        _ = lookUpKey.register(hotkey) { [weak self] in self?.model.previewScroll.halfPages += 1 }
+    }
 
     func handle(_ event: NSEvent) -> Bool {
         if model.isRecordingHotkey {
@@ -137,6 +164,13 @@ final class LauncherPanel: NSPanel {
         case (51, []) where model.query.isEmpty && model.stack.count > 1 && !event.isARepeat: model.goBack()
         case (_, .control) where key == "p": model.moveSelection(-1)
         case (_, .control) where key == "n": model.moveSelection(1)
+        case (_, .control) where key == "u": model.moveHalfPage(-1)
+        case (_, .control) where key == "d": model.moveHalfPage(1)
+        case (_, [.command, .control]) where key == "k": model.previewScroll.steps -= 1
+        case (_, [.command, .control]) where key == "j": model.previewScroll.steps += 1
+        case (_, [.command, .control]) where key == "u": model.previewScroll.halfPages -= 1
+        // 「調べる」をオフにしていれば、ここに届く
+        case (_, [.command, .control]) where key == "d": model.previewScroll.halfPages += 1
         default: return false
         }
         return true

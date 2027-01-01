@@ -47,6 +47,12 @@ final class LauncherModel {
     var query = "" { didSet { if query != oldValue { selection = 0; refresh(keepingSelection: false) } } }
     var selection = 0 { didSet { resetFocusIfSelectionChanged() } }
     var isShowingActions = false
+    /// プレビューをスクロールさせた回数。下へ動かすと増え、上へ動かすと減る
+    struct PreviewScroll: Equatable {
+        var steps = 0
+        var halfPages = 0
+    }
+    var previewScroll = PreviewScroll()
     var actionSelection = 0
     /// 表示のたびに変わる。検索欄にフォーカスを戻す合図にする
     private(set) var focusToken = 0
@@ -343,6 +349,17 @@ final class LauncherModel {
             if count > 0 { actionSelection = (actionSelection + delta + count) % count }
         } else if !items.isEmpty {
             select((selection + delta + items.count) % items.count)
+        }
+    }
+
+    /// 一覧に見えている 9 行ほどの半分だけ動かす。端では折り返さずに止まる。
+    func moveHalfPage(_ direction: Int) {
+        func moved(_ index: Int, count: Int) -> Int { max(0, min(count - 1, index + direction * 4)) }
+        if isShowingActions {
+            let count = selectedItem?.actions.count ?? 0
+            if count > 0 { actionSelection = moved(actionSelection, count: count) }
+        } else if !items.isEmpty {
+            select(moved(selection, count: items.count))
         }
     }
 

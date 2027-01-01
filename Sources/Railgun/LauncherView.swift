@@ -233,11 +233,11 @@ private struct ItemListView: View {
                     Divider()
                     Group {
                         if let word = detail.word {
-                            DictionaryView(word: word)
+                            DictionaryView(model: model, word: word)
                         } else if let target = detail.tab {
                             TabPreviewView(model: model, tab: target.tab, app: target.app)
                         } else {
-                            DetailView(title: item.title, detail: detail)
+                            DetailView(model: model, title: item.title, detail: detail)
                         }
                     }
                     .id(item.id)
@@ -392,7 +392,37 @@ private enum ImageCache {
     }
 }
 
+/// ⌃⌘J と ⌃⌘K で少しずつ、⌃⌘D と ⌃⌘U で半ページずつスクロールできるようにする。
+private struct PreviewScrolling: ViewModifier {
+    private struct Metrics: Equatable {
+        var offset: CGFloat = 0
+        var limit: CGFloat = 0
+        var height: CGFloat = 0
+    }
+    private static let step: CGFloat = 60
+
+    let model: LauncherModel
+    @State private var position = ScrollPosition()
+    @State private var metrics = Metrics()
+
+    func body(content: Content) -> some View {
+        content
+            .scrollPosition($position)
+            .onScrollGeometryChange(for: Metrics.self) {
+                Metrics(
+                    offset: $0.contentOffset.y, limit: max(0, $0.contentSize.height - $0.containerSize.height),
+                    height: $0.containerSize.height)
+            } action: { metrics = $1 }
+            .onChange(of: model.previewScroll) { old, new in
+                let distance = CGFloat(new.steps - old.steps) * Self.step
+                    + CGFloat(new.halfPages - old.halfPages) * metrics.height / 2
+                position.scrollTo(y: max(0, min(metrics.limit, metrics.offset + distance)))
+            }
+    }
+}
+
 private struct DetailView: View {
+    let model: LauncherModel
     let title: String
     let detail: ItemDetail
     @State private var facts: [(label: String, value: String)] = []
@@ -431,6 +461,7 @@ private struct DetailView: View {
             .padding(16)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
+        .modifier(PreviewScrolling(model: model))
         .onAppear {
             if let url = detail.imageURL {
                 facts = FileFacts.describe(url, isStoredImage: true)
@@ -450,27 +481,37 @@ private struct DetailView: View {
 
 /// ターミナルの画面を、実際の配色で縮小して表示する。
 private struct TerminalScreenView: View {
+    let model: LauncherModel
     let screen: TerminalScreen
-    /// この高さに入る分だけ、最後の行から表示する
+    /// この高さに収め、最後の行が見える位置から始める
     let height: CGFloat
     private static let width: CGFloat = 472
 
     var body: some View {
         // 横幅に合わせて縮める。小さすぎて読めなくなるときは、右側を切る
         let size = min(10, max(6, Self.width / (CGFloat(max(1, screen.columns)) * 0.61)))
-        Text(text(lines: max(4, Int(height / (size * 1.22)))))
-            .font(.system(size: size, design: .monospaced))
-            .foregroundStyle(Color(screen.foreground))
-            .fixedSize()
-            .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-            .padding(8)
+        let font = NSFont.monospacedSystemFont(ofSize: size, weight: .regular)
+        let lineHeight = NSLayoutManager().defaultLineHeight(for: font)
+        ScrollView {
+            Text(text)
+                .font(Font(font))
+                .foregroundStyle(Color(screen.foreground))
+                .fixedSize()
+                .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 8)
+        }
+        .defaultScrollAnchor(.bottom)
+        .modifier(PreviewScrolling(model: model))
+        // 行が途中で切れないよう、行の高さの整数倍にする
+        .frame(height: lineHeight * min((height / lineHeight).rounded(.down), CGFloat(max(1, screen.lines.count))))
+        .padding(.vertical, 8)
             .background(Color(screen.background))
             .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
     }
 
-    private func text(lines: Int) -> AttributedString {
+    private var text: AttributedString {
         var result = AttributedString()
-        for (index, line) in screen.lines.suffix(lines).enumerated() {
+        for (index, line) in screen.lines.enumerated() {
             if index > 0 { result += AttributedString("\n") }
             for run in line {
                 var part = AttributedString(run.text)
@@ -522,7 +563,7 @@ private struct TabPreviewView: View {
                     }
                     ForEach(Array(preview.panes.enumerated()), id: \.offset) { _, pane in
                         if !pane.label.isEmpty { Text(pane.label).font(.caption.weight(.semibold)).foregroundStyle(.secondary) }
-                        TerminalScreenView(screen: pane.screen, height: 396 / CGFloat(preview.panes.count) - (preview.panes.count > 1 ? 52 : 26))
+                        TerminalScreenView(model: model, screen: pane.screen, height: 396 / CGFloat(preview.panes.count) - (preview.panes.count > 1 ? 52 : 26))
                     }
                 } else {
                     Text(problem ?? "読み込んでいます…").font(.callout).foregroundStyle(.secondary)
@@ -531,6 +572,7 @@ private struct TabPreviewView: View {
             .padding(16)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
+        .modifier(PreviewScrolling(model: model))
         // ランチャーを開き直したときも読み込み直す
         .task(id: model.focusToken) {
             do {
@@ -552,6 +594,7 @@ private struct DictionaryView: View {
         case paragraph(DictionaryMarkup.Paragraph)
     }
 
+    let model: LauncherModel
     let word: DictionaryWord
 
     /// 遅延表示では入れ子の ForEach の ID が重なると段落が消えるため、1 列に並べる
@@ -580,6 +623,7 @@ private struct DictionaryView: View {
             }
             .padding(16)
         }
+        .modifier(PreviewScrolling(model: model))
     }
 
     private static func styled(_ paragraph: DictionaryMarkup.Paragraph) -> AttributedString {

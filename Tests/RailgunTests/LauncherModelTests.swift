@@ -1344,6 +1344,24 @@ import Testing
         try await wait { model.items.count == 6 }
         try await Task.sleep(for: .milliseconds(300))
         try await capture("tabs-rex")
+        // プレビューのスクロールで、表示が実際に動く
+        func offsets() -> [CGFloat] {
+            func all(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(all) }
+            return all(view).compactMap { ($0 as? NSScrollView)?.contentView.bounds.minY }
+        }
+        let before = offsets()
+        model.previewScroll.steps -= 2
+        try await capture("tabs-rex-scrolled")
+        let scrolled = offsets()
+        let distances: [CGFloat] = zip(before, scrolled).map { $0.0 - $0.1 }
+        #expect(distances.filter { $0 == 120 }.count == 2, "\(before) → \(scrolled)")
+        model.previewScroll.halfPages -= 1
+        try await capture("tabs-rex-half-page")
+        let halfPage: [CGFloat] = zip(scrolled, offsets()).map { $0.0 - $0.1 }
+        #expect(halfPage.filter { $0 == 70 }.count == 2, "\(halfPage)")
+        model.previewScroll.steps += 50
+        try await capture("tabs-rex-bottom")
+        #expect(offsets() == before)
         model.present(.root)
         model.query = "翻訳"
         model.setArgumentValue("こんにちは", at: 0)
