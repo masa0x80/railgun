@@ -123,12 +123,12 @@ import Testing
         #expect(count == 0)
     }
 
-    /// 入力行の内容とキーの処理を渡し、結果の「左側^右側」を調べる。zle の動作は関数で代用する。
+    /// 入力行の内容（右側があれば「左側^右側」）とキーの処理を渡し、結果の「左側^右側」を調べる。zle の動作は関数で代用する。
     @Test func zshWidgetsExpandKeywords() throws {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("railgun-keywords-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: file) }
         let snippets = [
-            ("gst", "git status"), ("ga", "git add {cursor}"), ("w", "x {cursor} y"), ("b", "bookmark"), ("gc!", "git commit --amend"),
+            ("gst", "git status"), ("ga", "git add {cursor}"), ("w", "x {cursor} y"), ("b", "bookmark"), ("gc!", "git commit --amend"), ("df", "df -h"),
             ("G", "| rg {cursor}"), ("N2", "2>/dev/null"), ("GH", "$(git fzf)"),
             ("br", "git switch -c {?name}"), ("off", "x {?a=1} {?b} z"),
         ].map { Snippet(name: $0.0, text: $0.1, keyword: $0.0) }
@@ -139,22 +139,36 @@ import Testing
             ("accept-line", "git switch b", "git switch b^ RUN"), ("accept-line", "cd x && gst", "cd x && git status^ RUN"),
             ("accept-line", "echo $(gst", "echo $(gst^ RUN"), ("accept-line", "ls N2", "ls 2>/dev/null^ RUN"),
             ("accept-line", "git show GH", "git show $(git fzf)^ RUN"), ("accept-line", "G", "G^ RUN"),
-            ("accept-line", "echo \"a N2", "echo \"a N2^ RUN"), ("accept-line", "# a N2", "# a N2^ RUN"), ("accept-line", "gst ", "gst ^ RUN"),
+            ("accept-line", "echo \"a N2", "echo \"a N2^ RUN"), ("accept-line", "# a N2", "# a N2^ RUN"), ("accept-line", "gst ", "git status ^ RUN"),
             ("space", "gst", "git status ^"), ("space", "ga", "git add ^"), ("space", "ls G", "ls | rg ^"), ("space", "ls b", "ls b ^"),
             ("literal-space", "gst", "gst ^"), ("expand", "gst", "git status^"), ("expand", "foo", "foo^ RUN"),
+            // 先に引数を入力して行頭に戻ったときなど、カーソルの右に文字がある場合
+            ("space", "gst^.", "git status ^."), ("space", "ga^.", "git add ^."), ("space", "w^.", "x ^ y ."), ("space", "w^ .", "x ^ y ."),
+            ("space", "ls b^.", "ls b ^."), ("accept-line", "gst^.", "gst^. RUN"), ("literal-space", "gst^.", "gst ^."),
+            // カーソルから離れたキーワードも、確定するときに展開する
+            ("accept-line", "gst .", "git status .^ RUN"), ("accept-line", "gst^ .", "git status^ . RUN"), ("accept-line", "^gst .", "^git status . RUN"),
+            ("accept-line", "gst a^b", "git status a^b RUN"), ("accept-line", "gst . && gst x", "git status . && git status x^ RUN"),
+            ("accept-line", "ga .", "git add ^."), ("accept-line", "echo gst .", "echo gst .^ RUN"), ("accept-line", "echo 'x; gst .'", "echo 'x; gst .'^ RUN"),
+            ("accept-line", "gst() { x }", "gst() { x }^ RUN"), ("accept-line", "ls # gst .", "ls # gst .^ RUN"), ("expand", "gst .", "git status .^"),
+            // 展開した結果や、展開しないと決めたものは、もう展開しない
+            ("space+accept-line", "df", "df -h ^ RUN"), ("accept-line", "df", "df -h^ RUN"), ("accept-line", "df .", "df -h .^ RUN"),
+            ("literal-space+accept-line", "gst^.", "gst ^. RUN"),
         ]
         // フォームを開けたら（ここでは br だけ）、入力行はそのまま残す。開けなければカーソルを置く
         let formCases: [(key: String, line: String, expected: String)] = [
             ("space", "br", "br^"), ("accept-line", "cd x && br", "cd x && br^"), ("expand", "br", "br^"), ("space", "ls br", "ls br ^"),
             ("space", "off", "x 1 ^ z"), ("accept-line", "off", "x 1 ^ z"),
+            ("space", "br^.", "br^ ."), ("accept-line", "br .", "br^ ."), ("space", "off^.", "x 1 ^ z ."),
         ]
         let cases = commonCases + formCases
         let script = """
             source $1 || exit 1; shift
             zle() { case $1 in accept-line) run=' RUN';; self-insert) LBUFFER+=' ';; esac }
             for key line in "$@"; do
-              CONTEXT=start LBUFFER=$line RBUFFER= run=
-              railgun-$key
+              CONTEXT=start LBUFFER=${line%%^*} RBUFFER= run=
+              [[ $line == *^* ]] && RBUFFER=${line#*^}
+              _railgun_reset
+              for name in ${(s:+:)key}; do railgun-$name; done
               print -r -- "$LBUFFER^$RBUFFER$run"
             done
             """
