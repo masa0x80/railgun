@@ -752,3 +752,43 @@ private func temporaryDirectory() throws -> URL {
         #expect(subtitle("chrome://settings") == "chrome://settings")
     }
 }
+
+@Suite struct TabSettlingTests {
+    @Test func settlesOncePerTab() {
+        var settling = TabSettling()
+        func results(_ titles: String?...) -> [Bool] { titles.map { settling.settles(with: $0) } }
+        #expect(results("a", "a", "a", "a", "a") == [false, false, true, false, false])
+        // 通り過ぎただけのタブや、題名の分からないウインドウは撮らない
+        #expect(results("b", "b", "c", nil, nil, nil, nil) == Array(repeating: false, count: 7))
+        // 戻ってきたら、新しい状態を撮り直す
+        #expect(results("a", "a", "a") == [false, false, true])
+    }
+}
+
+@Suite struct TabWindowTests {
+    private let here = CGRect(x: 0, y: 30, width: 900, height: 700)
+    private let there = CGRect(x: 500, y: 30, width: 900, height: 700)
+
+    private func index(_ tab: String, _ windows: (String?, CGRect)..., bounds: CGRect? = nil) -> Int? {
+        TabWindow.index(showing: tab, bounds: bounds, in: windows.map { (title: $0.0, frame: $0.1) }, appName: "Vivaldi")
+    }
+
+    @Test func findsWindow() {
+        #expect(index("GitHub", ("railgun · GitHub - Vivaldi", here), ("GitHub - Vivaldi", here)) == 1)
+        #expect(index("A  B", ("x", here), ("A B", here)) == 1)
+        #expect(index("A", ("A - Google Chrome - 仕事", here)) == 0)
+        #expect(index("A", ("仕事 — A", here)) == 0)
+        // 題名だけで決まらなければ、位置で見分ける
+        #expect(index("A", ("A - Vivaldi", here), ("A - Vivaldi", there), bounds: there) == 1)
+        #expect(index("A", ("別の付け方", here), ("B", there), (nil, here), bounds: here) == 0)
+    }
+
+    @Test func refusesAmbiguousWindow() {
+        #expect(index("A", ("B - Vivaldi", here)) == nil)
+        #expect(index("A", ("B - Vivaldi", here), bounds: there) == nil)
+        #expect(index("Git", ("GitHub - Vivaldi", here)) == nil)
+        #expect(index("A", ("A - Vivaldi", here), ("A - Vivaldi", here), bounds: here) == nil)
+        #expect(index("A", ("B", here), ("C", here), bounds: here) == nil)
+        #expect(index("", ("", here)) == nil && index("A") == nil)
+    }
+}

@@ -141,6 +141,7 @@ final class LauncherModel {
     @ObservationIgnored var tabApps: () -> [TabApp] = { [] }
     @ObservationIgnored var loadTabs: (TabApp) async throws -> [OpenTab] = { _ in [] }
     @ObservationIgnored var showTab: (OpenTab, TabApp) async throws -> Void = { _, _ in }
+    @ObservationIgnored var savedTabPreview: (OpenTab, TabApp) async -> TabPreview? = { _, _ in nil }
     @ObservationIgnored var previewTab: (OpenTab, TabApp) async throws -> TabPreview = { _, _ in TabPreview() }
     /// ウインドウの画像を撮る許可があるか
     @ObservationIgnored var canCaptureWindows: () -> Bool = { true }

@@ -573,8 +573,10 @@ private struct TabPreviewView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .modifier(PreviewScrolling(model: model))
-        // ランチャーを開き直したときも読み込み直す
-        .task(id: model.focusToken) {
+        // ランチャーを開き直したときと、一覧を読み直して表示中かどうかが変わったときも、読み込み直す
+        .task(id: "\(model.focusToken) \(tab.isActive == true)") {
+            // 前に撮った画像があれば、読み込みを待たずに出しておく
+            if preview == nil, let saved = await model.savedTabPreview(tab, app), !Task.isCancelled { preview = saved }
             do {
                 // 続けて選択を動かしている間は読み込まない
                 try await Task.sleep(for: .milliseconds(120))

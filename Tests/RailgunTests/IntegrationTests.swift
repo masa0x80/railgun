@@ -2,6 +2,7 @@ import AppKit
 import Carbon.HIToolbox
 import JavaScriptCore
 import RailgunCore
+import Synchronization
 import Testing
 @testable import Railgun
 
@@ -501,7 +502,9 @@ import Testing
                 for (const key of ["id", "title", "name", "url"]) {
                     Object.defineProperty(list, key, { value: () => tabs.map(tab => tab[key] ?? null) })
                 }
-                return { id, tabs: list, activeTabIndex: () => 1, currentTab: () => ({ index: () => 1 }), miniaturized: () => true, minimized: () => true }
+                const front = Object.assign(() => ({ index: () => 1 }), { id: () => tabs[0].id, title: () => tabs[0].title, url: () => tabs[0].url })
+                Object.defineProperty(front, "name", { value: () => tabs[0].name })
+                return { id, tabs: list, mode: () => "normal", bounds: () => ({ x: 1, y: 2, width: 3, height: 4 }), activeTabIndex: () => 1, activeTab: front, currentTab: front, miniaturized: () => true, minimized: () => true }
             }
             const windows = [
                 makeWindow(10, [{ id: "a", title: "A", name: "A", url: "https://a/" }]),
@@ -525,6 +528,19 @@ import Testing
             #expect(tabs.map(\.isActive) == [true, true, false])
         }
 
+        // 手前のウインドウで表示中のタブ。シークレットウインドウなら返さない
+        for app in ["com.vivaldi.Vivaldi", "com.apple.Safari"] {
+            let tab = try JSONDecoder().decode(OpenTab?.self, from: Data(#require(run(app, "active", "")).utf8))
+            #expect(tab?.title == "A" && tab?.url == "https://a/" && tab?.windowID == "10")
+            let other = try JSONDecoder().decode(OpenTab?.self, from: Data(#require(run(app, "active", "12")).utf8))
+            #expect(other?.url == "https://b/" && other?.id == (app == "com.apple.Safari" ? "" : "b"))
+            #expect(run(app, "active", "99") == "null")
+            #expect(run(app, "active", "12")?.contains("\"bounds\":[1,2,3,4]") == true)
+        }
+        context.evaluateScript("windows[0].mode = () => 'incognito'")
+        #expect(run("com.vivaldi.Vivaldi", "active", "") == "null")
+        #expect(try JSONDecoder().decode(OpenTab?.self, from: Data("null".utf8)) == nil)
+
         #expect(context.evaluateScript("activated.length").toInt32() == 0)
         _ = run("com.vivaldi.Vivaldi", "show", "12", "c", "")
         #expect(context.evaluateScript("[windows[2].activeTabIndex, windows[2].index, windows[2].minimized, activated].join()").toString()
@@ -534,6 +550,37 @@ import Testing
         #expect(context.evaluateScript("windows[2].currentTab === windows[2].tabs[1]").toBool())
         _ = run("com.apple.Safari", "show", "12", "0", "https://closed/")
         #expect(context.exception != nil)
+    }
+
+    /// 同じタブは、撮っている途中でも、撮った直後でも、1 回しか撮らない。失敗したものは残さない。
+    @Test func reusesRecentSnapshots() async throws {
+        let snapshots = TabSnapshots()
+        let app = TabApp(id: "b", name: "B", url: URL(fileURLWithPath: "/"), source: .browser)
+        let tab = OpenTab(id: "1", windowID: "w", title: "A", url: "https://a/")
+        let bitmap = try #require(CGContext(
+            data: nil, width: 8, height: 8, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)?.makeImage())
+        let count = Mutex(0)
+        let take: @Sendable (OpenTab, TabApp) async throws -> CGImage = { tab, _ in
+            count.withLock { $0 += 1 }
+            try await Task.sleep(for: .milliseconds(100))
+            if tab.id == "bad" { throw CocoaError(.featureUnsupported) }
+            return bitmap
+        }
+        #expect(await snapshots.saved(tab, in: app) == nil)
+        async let first = snapshots.image(of: tab, in: app, take: take)
+        async let second = snapshots.image(of: tab, in: app, take: take)
+        _ = try await (first, second)
+        _ = try await snapshots.image(of: tab, in: app, take: take)
+        #expect(count.withLock { $0 } == 1)
+        #expect(await snapshots.saved(tab, in: app) != nil)
+
+        let bad = OpenTab(id: "bad", windowID: "w", title: "B", url: "https://b/")
+        for _ in 0..<2 {
+            await #expect(throws: CocoaError.self) { _ = try await snapshots.image(of: bad, in: app, take: take) }
+        }
+        #expect(count.withLock { $0 } == 3)
+        #expect(await snapshots.saved(bad, in: app) == nil)
     }
 
     @Test func stopsWaitingForUnresponsiveCommand() async throws {

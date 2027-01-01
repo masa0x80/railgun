@@ -10,6 +10,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let calendar = CalendarService()
     private let reminders = ReminderService()
     private let expander = SnippetExpander()
+    private let tabWatcher = TabWatcher()
     private lazy var monitor = ClipboardMonitor(history: model.clipboard)
     private lazy var panel = LauncherPanel(model: model)
     private lazy var watcher = FileWatcher { [weak self] in self?.model.reloadIfChanged() }
@@ -62,6 +63,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         model.isInDictionary = DictionaryService.contains
         model.tabApps = TabService.runningApps
         model.loadTabs = TabService.load
+        model.savedTabPreview = { await TabService.savedPreview($0, in: $1) }
         model.previewTab = { try await TabService.preview($0, in: $1) }
         model.canCaptureWindows = { TabSnapshots.isAllowed }
         model.requestWindowCapture = { _ = CGRequestScreenCaptureAccess() }
@@ -136,6 +138,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func apply(_ config: Config) {
         Task { await TabSnapshots.shared.setLimit(config.tabs.maxImages) }
+        tabWatcher.isEnabled = config.tabs.maxImages > 0
         monitor.excludedBundleIDs = Set(config.clipboard.excludedBundleIDs)
         config.clipboard.enabled ? monitor.start() : monitor.stop()
         expander.isEnabled = config.snippetExpansion

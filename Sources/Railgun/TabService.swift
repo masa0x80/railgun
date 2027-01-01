@@ -77,8 +77,23 @@ nonisolated enum TabService {
         try await requestPermission(app)
         let tabs = try JSONDecoder().decode([OpenTab].self, from: await script(browserScript, [app.id, "list"]))
         // 表示中のタブを撮っておき、背後に回ったあとのプレビューに使う
-        Task { for tab in tabs where tab.isActive == true { _ = await TabSnapshots.shared.capture(tab, in: app) } }
+        Task {
+            for tab in tabs where tab.isActive == true {
+                _ = try? await TabSnapshots.shared.image(of: tab, in: app)
+            }
+        }
         return tabs
+    }
+
+    /// ウインドウで表示中のタブ。指定しなければ、いちばん手前のウインドウを調べる。
+    /// 許可がまだなら、確認の画面は出さずに nil を返す。
+    static func activeTab(in app: TabApp, windowID: String = "") async -> (tab: OpenTab, bounds: CGRect?)? {
+        struct Window: Decodable { var bounds: [CGFloat]? }
+        guard await permission(app, asks: false) == noErr,
+              let data = try? await script(browserScript, [app.id, "active", windowID]) else { return nil }
+        guard let tab = try? JSONDecoder().decode(OpenTab.self, from: data) else { return nil }
+        let bounds = (try? JSONDecoder().decode(Window.self, from: data))?.bounds
+        return (tab, bounds.flatMap { $0.count == 4 ? CGRect(x: $0[0], y: $0[1], width: $0[2], height: $0[3]) : nil })
     }
 
     static func show(_ tab: OpenTab, in app: TabApp) async throws {
@@ -103,6 +118,15 @@ nonisolated enum TabService {
         }
     }
 
+    /// 新しく撮らずに、すぐ出せるもの。
+    static func savedPreview(_ tab: OpenTab, in app: TabApp) async -> TabPreview? {
+        guard app.source == .browser, let image = await TabSnapshots.shared.saved(tab, in: app) else { return nil }
+        // 表示中なら、撮れしだい差し替わる
+        return TabPreview(image: image, note: tab.isActive == true ? nil : savedNote)
+    }
+
+    private static let savedNote = "前に表示していたときの画像"
+
     static func preview(_ tab: OpenTab, in app: TabApp) async throws -> TabPreview {
         if app.source == .rex {
             struct Format: Decodable { var content: String }
@@ -121,29 +145,37 @@ nonisolated enum TabService {
             return preview
         }
         var preview = TabPreview()
+        var problem: String?
         if !TabSnapshots.isAllowed {
             preview.note = "ウインドウの画像を表示するには、⌘O から「ウインドウの画像を許可」を選んでください"
         } else if tab.isActive == true {
-            preview.image = await TabSnapshots.shared.capture(tab, in: app)
+            do {
+                preview.image = try await TabSnapshots.shared.image(of: tab, in: app)
+            } catch {
+                problem = "ウインドウの画像を撮れませんでした（\(error.localizedDescription)）"
+            }
         }
         if preview.image == nil, let image = await TabSnapshots.shared.saved(tab, in: app) {
-            (preview.image, preview.note) = (image, "前に表示していたときの画像")
+            (preview.image, preview.note) = (image, savedNote)
         }
         if preview.image == nil, preview.note == nil {
-            preview.note = tab.isActive == true ? "ウインドウの画像を撮れませんでした" : "背後のタブは撮れません。一度表示して選ぶと、次から画像が出ます"
+            preview.note = problem ?? "まだ画像がありません。ブラウザーで数秒表示すると、次から画像が出ます"
         }
         return preview
     }
 
     /// 初めてのアプリなら、許可を求める画面が出る。答えるまで待つ。
     private static func requestPermission(_ app: TabApp) async throws {
-        let status = await inBackground {
+        if await permission(app, asks: true) == OSStatus(errAEEventNotPermitted) { throw TabError.notPermitted }
+    }
+
+    private static func permission(_ app: TabApp, asks: Bool) async -> OSStatus {
+        await inBackground {
             let target = NSAppleEventDescriptor(bundleIdentifier: app.id)
             return withExtendedLifetime(target) {
-                AEDeterminePermissionToAutomateTarget(target.aeDesc, typeWildCard, typeWildCard, true)
+                AEDeterminePermissionToAutomateTarget(target.aeDesc, typeWildCard, typeWildCard, asks)
             }
         }
-        if status == OSStatus(errAEEventNotPermitted) { throw TabError.notPermitted }
     }
 
     // MARK: - コマンドの実行
@@ -244,7 +276,7 @@ nonisolated enum TabService {
                         const urls = tabs.url()
                         let active = -1
                         try {
-                            active = (isSafari ? window.currentTab().index() : window.activeTabIndex()) - 1
+                            active = isSafari ? window.currentTab().index() - 1 : tabs.id().indexOf(window.activeTab.id())
                         } catch (error) {
                             // 表示中のタブが分からなくても、一覧は出せる
                         }
@@ -258,6 +290,26 @@ nonisolated enum TabService {
                     }
                 }
                 return JSON.stringify(result)
+            }
+
+            if (command === "active") {
+                const id = windowID ? windowIDs.find(id => String(id) === windowID) : windowIDs[0]
+                if (id === undefined) return "null"
+                const window = app.windows.byId(id)
+                // 自動で撮るときは、シークレットウインドウを除く。Safari のプライベートウインドウは、見分ける手段がない
+                if (!windowID && !isSafari && window.mode() !== "normal") return "null"
+                const tab = isSafari ? window.currentTab : window.activeTab
+                const url = tab.url() || null
+                let bounds = null
+                try {
+                    const { x, y, width, height } = window.bounds()
+                    bounds = [x, y, width, height]
+                } catch (error) {
+                    // 位置が分からなくても、題名で見分けられる
+                }
+                return JSON.stringify({
+                    id: isSafari ? "" : String(tab.id()), windowID: String(id), title: (isSafari ? tab.name() : tab.title()) || url || "", url, isActive: true, bounds,
+                })
             }
 
             const id = windowIDs.find(id => String(id) === windowID)
