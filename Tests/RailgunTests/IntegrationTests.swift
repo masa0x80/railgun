@@ -552,6 +552,30 @@ import Testing
         #expect(context.exception != nil)
     }
 
+    @Test func reducesLargeImages() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("railgun-images-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        func write(_ name: String, width: Int, height: Int) throws -> URL {
+            let bitmap = try #require(NSBitmapImageRep(
+                bitmapDataPlanes: nil, pixelsWide: width, pixelsHigh: height, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true,
+                isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+            let url = directory.appendingPathComponent(name)
+            try #require(bitmap.representation(using: .png, properties: [:])).write(to: url)
+            return url
+        }
+        let large = try write("large.png", width: 2000, height: 1000)
+        #expect(ImageCache.image(large, size: .preview)?.size == NSSize(width: 976, height: 488))
+        #expect(ImageCache.image(large, size: .icon)?.size == NSSize(width: 78, height: 39))
+        #expect(ImageCache.image(try write("small.png", width: 40, height: 20), size: .icon)?.size == NSSize(width: 40, height: 20))
+
+        let svg = directory.appendingPathComponent("icon.svg")
+        try #"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="10" height="10"/></svg>"#
+            .write(to: svg, atomically: true, encoding: .utf8)
+        #expect(ImageCache.image(svg, size: .icon) != nil)
+        #expect(ImageCache.image(directory.appendingPathComponent("missing.png"), size: .icon) == nil)
+    }
+
     /// 同じタブは、撮っている途中でも、撮った直後でも、1 回しか撮らない。失敗したものは残さない。
     @Test func reusesRecentSnapshots() async throws {
         let snapshots = TabSnapshots()

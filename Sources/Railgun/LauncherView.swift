@@ -357,7 +357,7 @@ private struct ItemIconView: View {
             case .emoji(let text):
                 Text(text).font(.system(size: 27))
             case .image(let url):
-                if let image = ImageCache.image(url) {
+                if let image = ImageCache.image(url, size: .icon) {
                     Image(nsImage: image).resizable().scaledToFit().clipShape(RoundedRectangle(cornerRadius: 5))
                 } else {
                     Image(systemName: "photo")
@@ -366,29 +366,6 @@ private struct ItemIconView: View {
         }
         .frame(width: 39, height: 39)
         .accessibilityHidden(true)
-    }
-}
-
-private enum ImageCache {
-    private static let icons = NSCache<NSString, NSImage>()
-    private static let images: NSCache<NSURL, NSImage> = {
-        let cache = NSCache<NSURL, NSImage>()
-        cache.countLimit = 50
-        return cache
-    }()
-
-    static func icon(_ path: String) -> NSImage {
-        if let cached = icons.object(forKey: path as NSString) { return cached }
-        let icon = NSWorkspace.shared.icon(forFile: path)
-        icons.setObject(icon, forKey: path as NSString)
-        return icon
-    }
-
-    static func image(_ url: URL) -> NSImage? {
-        if let cached = images.object(forKey: url as NSURL) { return cached }
-        guard let image = NSImage(contentsOf: url) else { return nil }
-        images.setObject(image, forKey: url as NSURL)
-        return image
     }
 }
 
@@ -430,7 +407,7 @@ private struct DetailView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
-                if let url = detail.imageURL, let image = ImageCache.image(url) {
+                if let url = detail.imageURL, let image = ImageCache.image(url, size: .preview) {
                     Image(nsImage: image).resizable().scaledToFit()
                         .frame(maxWidth: .infinity, maxHeight: 360)
                 } else if !detail.files.isEmpty {
